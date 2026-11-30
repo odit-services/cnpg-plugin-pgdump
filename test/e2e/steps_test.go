@@ -975,9 +975,11 @@ func seedLargeData(ctx context.Context, cluster string) error {
 	statements := []string{
 		`CREATE TABLE IF NOT EXISTS e2e_big (id SERIAL PRIMARY KEY, payload TEXT NOT NULL)`,
 		`TRUNCATE e2e_big`,
-		// ~640 incompressible bytes per row, 2M rows ~= 1.3 GB: pg_dump -Fc of
-		// that size takes well over 30 seconds even on fast disks.
-		`INSERT INTO e2e_big (payload) SELECT repeat(md5(g::text), 20) FROM generate_series(1, 2000000) g`,
+		// 20 distinct hashes per row (~640 incompressible bytes), 2M rows ~= 1.3 GB:
+		// pg_dump -Fc of that size takes well over 30 seconds even on fast disks.
+		// NOTE: repeat() of a single hash would compress ~20:1 and defeat the purpose.
+		`INSERT INTO e2e_big (payload) SELECT string_agg(md5((g * 20 + i)::text), '')
+		  FROM generate_series(1, 2000000) g CROSS JOIN generate_series(0, 19) i GROUP BY g`,
 		`GRANT SELECT ON e2e_big TO app`,
 	}
 	for _, stmt := range statements {
