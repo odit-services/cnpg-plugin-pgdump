@@ -6,20 +6,21 @@ The backups run in a sidecar (`plugin-pgdump`) that the plugin injects in the Po
 
 The plugin itself (Deployment in `cnpg-system`) validates the `Backup` in `ReconcilerHooks.Pre` and grants the service account of the Cluster pods read access to the secrets the backup uses (Role and RoleBinding `<cluster>-pgdump-backup`), then lets CNPG continue.
 
-## Known limitation: backups longer than ~30s
+## Long backups (>30s)
 
 Remote plugins (separate Deployment + Service, TCP) are subject to a hard-coded
 30s gRPC timeout in CNPG (`defaultNetworkCallTimeout`,
 `timeout.UnaryClientInterceptor` in `internal/cnpi/plugin/connection/remote.go`).
-Unix-socket plugins are not affected. Since the whole `pg_dump` + upload runs
-inside `ReconcilerHooks.Pre`, any backup taking longer than ~30s is killed
-(`signal: killed`, `context deadline exceeded`) and retried from scratch — it
-never completes. See issue [#17](https://github.com/odit-services/cnpg-plugin-pgdump/issues/17).
-Additionally the CNPG backup controller serializes backups
-(`MaxConcurrentReconciles: 1`), so one long synchronous `Pre` call blocks all
-other backups.
+Unix-socket plugins are not affected.
 
-Transitional workaround (tested, 1 GB in ~33s): run the plugin as a sidecar of
+Backups run in the injected sidecar (`plugin-pgdump`) via the instance manager
+in the background, so they can take as long as needed (`PGDUMP_TIMEOUT`,
+default `12h`) — the former 30s limit for synchronous `Pre` backups (issue
+[#17](https://github.com/odit-services/cnpg-plugin-pgdump/issues/17)) no longer
+applies. Enabling the plugin on a Cluster restarts its pods to add the sidecar.
+
+Legacy workaround for pre-sidecar releases (kept under
+`kubernetes/operator-sidecar/`): run the plugin as a sidecar of
 the CNPG operator via Unix socket instead of the remote Deployment/Service:
 
 1. Patch the operator Deployment with the example in
@@ -32,9 +33,7 @@ the CNPG operator via Unix socket instead of the remote Deployment/Service:
 
 Caveats: shares the operator Pod (CPU/mem, liveness), no mTLS on the socket,
 the sidecar inherits the operator ServiceAccount, chart upgrades may drop the
-patch, and long backups still occupy the single backup worker. The long-term
-fix is executing backups via the instance manager (PR
-[#18](https://github.com/odit-services/cnpg-plugin-pgdump/pull/18)).
+patch, and long backups still occupy the single backup worker.
 
 ## Supported PostgreSQL Versions
 
