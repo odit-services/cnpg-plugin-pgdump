@@ -38,7 +38,7 @@ const maxWriteRetries = 3
 func ensureRole(ctx context.Context, kube kubernetes.Interface, cluster cnpgv1.Cluster, secretNames []string) error {
 	names, err := normalizeSecretNames(secretNames)
 	if err != nil {
-		return err
+		return fmt.Errorf("cluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 	}
 	roles := kube.RbacV1().Roles(cluster.Namespace)
 	for attempt := 0; attempt < maxWriteRetries; attempt++ {
@@ -67,11 +67,11 @@ func ensureRole(ctx context.Context, kube kubernetes.Interface, cluster cnpgv1.C
 				granted = append(granted, rule.ResourceNames...)
 			}
 		}
-		names, err := normalizeSecretNames(append(granted, secretNames...))
+		current, err := normalizeSecretNames(append(slices.Clone(granted), secretNames...))
 		if err != nil {
-			return err
+			return fmt.Errorf("cluster %s/%s: %w", cluster.Namespace, cluster.Name, err)
 		}
-		merged, changed := withSecretsRule(role.Rules, names)
+		merged, changed := withSecretsRule(role.Rules, current)
 		if !changed {
 			return nil
 		}
@@ -110,8 +110,19 @@ func ensureRoleBinding(ctx context.Context, kube kubernetes.Interface, cluster c
 		if slices.Equal(binding.Subjects, desired.Subjects) && binding.RoleRef == desired.RoleRef {
 			return nil
 		}
+		if binding.RoleRef != desired.RoleRef {
+			// roleRef is immutable: recreate the binding instead of updating it.
+			if err := bindings.Delete(ctx, desired.Name, metav1.DeleteOptions{}); err != nil &&
+				!apierrors.IsNotFound(err) {
+				return fmt.Errorf("replace rolebinding %s/%s: %w", cluster.Namespace, desired.Name, err)
+			}
+			if _, err := bindings.Create(ctx, desired, metav1.CreateOptions{}); err == nil ||
+				!apierrors.IsAlreadyExists(err) {
+				return err
+			}
+			continue // lost a create race: re-read and converge below
+		}
 		binding.Subjects = desired.Subjects
-		binding.RoleRef = desired.RoleRef
 		if _, err = bindings.Update(ctx, binding, metav1.UpdateOptions{}); err == nil || !apierrors.IsConflict(err) {
 			return err
 		}

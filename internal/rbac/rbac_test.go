@@ -112,6 +112,33 @@ func TestEnsureSecretAccessRepairsDriftedBinding(t *testing.T) {
 	}
 }
 
+func TestEnsureSecretAccessRecreatesBindingOnRoleRefDrift(t *testing.T) {
+	// roleRef is immutable: a drifted reference must be fixed by
+	// delete/recreate, since Update would be rejected by the API server.
+	ctx := context.Background()
+	cluster := testCluster()
+	drifted := &rbacv1.RoleBinding{
+		ObjectMeta: objectMeta(cluster),
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "other"},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "db", Namespace: "app"}},
+	}
+	kube := kubefake.NewSimpleClientset(drifted)
+
+	if err := EnsureSecretAccess(ctx, kube, cluster, []string{"s3"}); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := kube.RbacV1().RoleBindings("app").Get(ctx, "db-pgdump-backup", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binding.RoleRef.Name != "db-pgdump-backup" {
+		t.Fatalf("binding roleRef %v, want the managed Role", binding.RoleRef)
+	}
+	if len(binding.Subjects) != 1 || binding.Subjects[0].Name != "db" {
+		t.Fatalf("binding subjects %v, want the Cluster service account", binding.Subjects)
+	}
+}
+
 func TestEnsureSecretAccessMergesAndIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	kube := kubefake.NewSimpleClientset()
