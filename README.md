@@ -419,6 +419,51 @@ Object keys are written as:
 <path>/<rendered-object-key-template>
 ```
 
+## Integrity
+
+Every dump is checksummed on upload:
+
+- SHA-256 of the dump is computed locally, stored as S3 object metadata
+  (`x-amz-meta-sha256`) and as a `<key>.sha256` sidecar in `sha256sum`
+  format, so a restore can verify with `sha256sum -c` or via `HeadObject`.
+- Uploads send a full-object `CRC64NVME` checksum (`ChecksumType:
+  FULL_OBJECT`), so S3 rejects a corrupted transfer. Large dumps use
+  multipart upload, where `CRC64NVME` stays a full-object checksum.
+- After upload the plugin runs `HeadObject` with `ChecksumMode: ENABLED`
+  and fails the backup when size, `sha256` metadata, sidecar, or CRC do not
+  match. Corrupt uploads are deleted.
+- Retention deletes expired dumps together with their `.sha256` sidecars.
+
+Verify manually:
+
+```sh
+aws s3 cp s3://team-backups/logical/ns/cluster/app/backup.dump /tmp/backup.dump
+aws s3 cp s3://team-backups/logical/ns/cluster/app/backup.dump.sha256 /tmp/
+cd /tmp && sha256sum -c backup.dump.sha256
+aws s3api head-object --bucket team-backups --key logical/ns/cluster/app/backup.dump --checksum-mode ENABLED
+```
+
+### S3 compatibility (IONOS, RustFS, MinIO, Wasabi)
+
+- Recent backends with `CRC64NVME`: AWS S3, MinIO >= Jan 2025, current
+  RustFS, Wasabi API, Ceph Tentacle >= 20.2. Uploads use `CRC64NVME`
+  + `FULL_OBJECT`, verified via `HeadObject`.
+- Older backends without `CRC64NVME` (older Ceph/IONOS, old MinIO):
+  the first upload attempt fails with `InvalidRequest`/`NotImplemented`/
+  `XAmzContentSHA256Mismatch` mentioning checksums. The plugin then falls
+  back automatically: SDK auto-checksums disabled
+  (`RequestChecksumCalculationWhenRequired`), upload with SHA-256 metadata
+  + sidecar only, verified via `HeadObject` size/metadata plus a streaming
+  `GetObject` SHA-256 re-check. No config needed; restores still verify via
+  sidecar/`Download`.
+- Real corruption (`BadDigest`, `ChecksumMismatch`) never falls back —
+  the backup fails as intended.
+
+Known quirks: RustFS #2282 returns differing `CRC64NVME` for single- vs
+multipart uploads of identical bytes; the plugin compares S3-to-S3
+(`UploadOutput` vs `HeadObject`), so backups still succeed, with SHA-256
+as end-to-end guarantee.
+
 ## Notes
 
 - The plugin connects through the CNPG read service: `<cluster>-r.<namespace>.svc:5432`.

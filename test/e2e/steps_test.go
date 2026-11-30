@@ -7,8 +7,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -342,6 +344,10 @@ func (s *suiteState) restoreBackupForVersion(ctx context.Context, version string
 		return fmt.Errorf("download %s: %w", dumpKey, err)
 	}
 
+	if err := s.verifyDumpChecksum(ctx, dumpKey, dumpData); err != nil {
+		return err
+	}
+
 	if _, err := command(ctx, "kubectl", "-n", ns, "exec", pod, "-c", "postgres", "--",
 		"psql", "-U", "postgres", "-d", "postgres", "-c", "CREATE DATABASE restore_test",
 	); err != nil && !strings.Contains(err.Error(), "already exists") {
@@ -370,6 +376,39 @@ func (s *suiteState) restoreBackupForVersion(ctx context.Context, version string
 	}
 	if count != 3 {
 		return fmt.Errorf("expected 3 widgets after restore, got %d", count)
+	}
+	return nil
+}
+
+func (s *suiteState) verifyDumpChecksum(ctx context.Context, dumpKey, dumpData string) error {
+	sidecarData, err := s.runInAWSPodOutput(ctx,
+		"aws", "--endpoint-url", "http://rustfs:9000", "s3", "cp", "s3://"+rustFSBucket+"/"+dumpKey+".sha256", "-",
+	)
+	if err != nil {
+		return fmt.Errorf("download sidecar %s.sha256: %w", dumpKey, err)
+	}
+	fields := strings.Fields(strings.TrimSpace(sidecarData))
+	if len(fields) == 0 {
+		return fmt.Errorf("empty sidecar for %s", dumpKey)
+	}
+	wantSHA := strings.ToLower(fields[0])
+	sum := sha256.Sum256([]byte(dumpData))
+	gotSHA := hex.EncodeToString(sum[:])
+	if gotSHA != wantSHA {
+		return fmt.Errorf("sha256 mismatch for %s: sidecar %s, downloaded %s", dumpKey, wantSHA, gotSHA)
+	}
+
+	head, err := s.runInAWSPodOutput(ctx,
+		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "head-object",
+		"--bucket", rustFSBucket,
+		"--key", dumpKey,
+		"--checksum-mode", "ENABLED",
+	)
+	if err != nil {
+		return fmt.Errorf("head-object %s: %w", dumpKey, err)
+	}
+	if !strings.Contains(strings.ToLower(head), strings.ToLower(wantSHA)) {
+		return fmt.Errorf("sha256 metadata %s not found in head-object for %s: %s", wantSHA, dumpKey, head)
 	}
 	return nil
 }

@@ -329,7 +329,10 @@ func clusterKey(namespace, name string) string {
 	return namespace + "/" + name
 }
 
-func extractOwnPluginParameters(raw []byte, typed *cnpgv1.BackupPluginConfiguration) (params map[string]string, handled bool) {
+func extractOwnPluginParameters(
+	raw []byte,
+	typed *cnpgv1.BackupPluginConfiguration,
+) (params map[string]string, handled bool) {
 	if typed != nil && typed.Name == config.PluginName {
 		return typed.Parameters, true
 	}
