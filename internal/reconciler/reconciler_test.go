@@ -3,6 +3,7 @@ package reconciler
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -255,6 +256,122 @@ func TestPreIgnoresBackupOfOtherPlugin(t *testing.T) {
 	}
 	if phase, _, _ := unstructured.NestedString(got.Object, "status", "phase"); phase != "" {
 		t.Fatalf("phase %q", phase)
+	}
+}
+
+func TestPreFailsOwnPluginWithInvalidConfig(t *testing.T) {
+	backup := backupObject("app", "pgdump-backup")
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{
+			backupsResource: "BackupList",
+		}, backup)
+	server := New(config.Config{}, nil, nil, client, &pgbackup.Store{})
+
+	clusterJSON, err := json.Marshal(cnpgv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Own plugin but missing required `bucket` parameter.
+	backupJSON, err := json.Marshal(cnpgv1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Name: "pgdump-backup", Namespace: "app"},
+		Spec: cnpgv1.BackupSpec{
+			Cluster:             cnpgv1.LocalObjectReference{Name: "db"},
+			Method:              cnpgv1.BackupMethodPlugin,
+			PluginConfiguration: &cnpgv1.BackupPluginConfiguration{Name: config.PluginName},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := server.Pre(context.Background(), &cnpgreconciler.ReconcilerHooksRequest{
+		ClusterDefinition:  clusterJSON,
+		ResourceDefinition: backupJSON,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.GetBehavior() != cnpgreconciler.ReconcilerHooksResult_BEHAVIOR_CONTINUE {
+		t.Fatalf("behavior %v", result.GetBehavior())
+	}
+
+	got, err := client.Resource(backupsResource).Namespace("app").
+		Get(context.Background(), "pgdump-backup", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phase, _, _ := unstructured.NestedString(got.Object, "status", "phase"); phase != string(cnpgv1.BackupPhaseFailed) {
+		t.Fatalf("phase %q, want %q", phase, cnpgv1.BackupPhaseFailed)
+	}
+	if msg, _, _ := unstructured.NestedString(got.Object, "status", "error"); !strings.Contains(msg, "bucket") {
+		t.Fatalf("error %q, want it to mention bucket", msg)
+	}
+}
+
+func TestExtractOwnPluginParameters(t *testing.T) {
+	ownParams := map[string]string{"bucket": "b"}
+	tests := []struct {
+		name       string
+		typed      *cnpgv1.BackupPluginConfiguration
+		raw        string
+		wantParams map[string]string
+		wantOK     bool
+	}{
+		{
+			name:       "typed own plugin wins",
+			typed:      &cnpgv1.BackupPluginConfiguration{Name: config.PluginName, Parameters: ownParams},
+			raw:        `{}`,
+			wantParams: ownParams,
+			wantOK:     true,
+		},
+		{
+			name:   "typed other plugin ignored",
+			typed:  &cnpgv1.BackupPluginConfiguration{Name: "barman-cloud.cloudnative-pg.io"},
+			raw:    `{"spec":{"pluginConfiguration":{"name":"barman-cloud.cloudnative-pg.io"}}}`,
+			wantOK: false,
+		},
+		{
+			name:       "fallback pluginConfiguration",
+			typed:      nil,
+			raw:        `{"spec":{"pluginConfiguration":{"name":"pgdump-backup.cloudnative-pg.io","parameters":{"bucket":"b"}}}}`,
+			wantParams: map[string]string{"bucket": "b"},
+			wantOK:     true,
+		},
+		{
+			name:       "fallback legacy plugin field",
+			typed:      nil,
+			raw:        `{"spec":{"plugin":{"name":"pgdump-backup.cloudnative-pg.io","parameters":{"bucket":"b"}}}}`,
+			wantParams: map[string]string{"bucket": "b"},
+			wantOK:     true,
+		},
+		{
+			name:   "no match",
+			typed:  nil,
+			raw:    `{"spec":{"pluginConfiguration":{"name":"other.io"}}}`,
+			wantOK: false,
+		},
+		{
+			name:   "invalid json",
+			typed:  nil,
+			raw:    `not-json`,
+			wantOK: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := extractOwnPluginParameters([]byte(tt.raw), tt.typed)
+			if ok != tt.wantOK {
+				t.Fatalf("handled %v, want %v", ok, tt.wantOK)
+			}
+			if tt.wantOK && len(tt.wantParams) > 0 {
+				for k, v := range tt.wantParams {
+					if got[k] != v {
+						t.Fatalf("param %q = %q, want %q", k, got[k], v)
+					}
+				}
+			}
+		})
 	}
 }
 
