@@ -9,6 +9,12 @@ kind: ClusterRole
 metadata:
   name: cnpg-plugin-pgdump
 rules:
+  # The plugin never reads Secrets itself, but Kubernetes refuses to grant
+  # permissions the granter does not hold (escalation prevention): creating
+  # the per-Cluster Role with secrets get requires secrets get here.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters", "backups"]
     verbs: ["get", "list"]
