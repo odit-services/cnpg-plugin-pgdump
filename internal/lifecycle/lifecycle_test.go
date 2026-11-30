@@ -2,12 +2,15 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	cnpgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
+	cnpglifecycle "github.com/cloudnative-pg/cnpg-i/pkg/lifecycle"
 	"github.com/odit-services/cnpg-plugin-pgdump/internal/config"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestInjectSidecar(t *testing.T) {
@@ -109,5 +112,46 @@ func TestInjectSidecarRequiresImage(t *testing.T) {
 	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "postgres"}}}
 	if err := InjectSidecar(context.Background(), &spec, cnpgv1.Cluster{}, config.Config{}); err == nil {
 		t.Fatal("expected error for empty SidecarImage")
+	}
+}
+
+func lifecycleRequest(t *testing.T, cluster cnpgv1.Cluster) *cnpglifecycle.OperatorLifecycleRequest {
+	t.Helper()
+	clusterJSON, err := json.Marshal(cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	podJSON, err := json.Marshal(corev1.Pod{
+		TypeMeta:   metav1.TypeMeta{Kind: "Pod", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "db-1", Namespace: "app"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "postgres"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &cnpglifecycle.OperatorLifecycleRequest{
+		ClusterDefinition: clusterJSON,
+		ObjectDefinition:  podJSON,
+	}
+}
+
+func TestLifecycleHookSkipsClustersWithoutPlugin(t *testing.T) {
+	server := New(config.Config{}) // no SidecarImage: must still not fail without the plugin
+	response, err := server.LifecycleHook(context.Background(), lifecycleRequest(t, cnpgv1.Cluster{}))
+	if err != nil {
+		t.Fatalf("expected no error for Clusters not using the plugin, got %v", err)
+	}
+	if len(response.GetJsonPatch()) != 0 {
+		t.Fatalf("expected no patch, got %s", response.GetJsonPatch())
+	}
+}
+
+func TestLifecycleHookFailsClosedWithoutImage(t *testing.T) {
+	cluster := cnpgv1.Cluster{Spec: cnpgv1.ClusterSpec{Plugins: []cnpgv1.PluginConfiguration{{
+		Name: config.PluginName,
+	}}}}
+	server := New(config.Config{})
+	if _, err := server.LifecycleHook(context.Background(), lifecycleRequest(t, cluster)); err == nil {
+		t.Fatal("expected error when SIDECAR_IMAGE is not set")
 	}
 }

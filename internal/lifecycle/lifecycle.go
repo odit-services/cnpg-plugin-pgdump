@@ -76,6 +76,12 @@ func (s *Server) LifecycleHook(
 		return nil, err
 	}
 
+	// Only Clusters using the plugin get the sidecar: unrelated Clusters are left alone,
+	// so a misconfigured plugin image can never block their Pod creation.
+	if !pluginEnabled(cluster) {
+		return &cnpglifecycle.OperatorLifecycleResponse{}, nil
+	}
+
 	if s.appConfig.SidecarImage == "" {
 		err := errors.New("SIDECAR_IMAGE is not set")
 		logger.Error(err, "Cannot inject the backup sidecar, failing closed", "pod", pod.Name)
@@ -161,6 +167,16 @@ func PluginParameters(cluster cnpgv1.Cluster) map[string]string {
 		}
 	}
 	return nil
+}
+
+// pluginEnabled reports whether the Cluster enables the plugin (regardless of parameters).
+func pluginEnabled(cluster cnpgv1.Cluster) bool {
+	for _, plugin := range cluster.Spec.Plugins {
+		if plugin.Name == config.PluginName {
+			return true
+		}
+	}
+	return false
 }
 
 // ParameterError reports an invalid sidecar resource parameter.
