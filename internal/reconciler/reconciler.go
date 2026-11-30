@@ -77,6 +77,12 @@ func (s *Server) Pre(
 
 	parameters, handled := extractOwnPluginParameters(request.GetResourceDefinition(), backup.Spec.PluginConfiguration)
 	if !handled {
+		pluginName := ""
+		if backup.Spec.PluginConfiguration != nil {
+			pluginName = backup.Spec.PluginConfiguration.Name
+		}
+		logger.Info("Ignoring Backup for other plugin",
+			"backup", backup.Namespace+"/"+backup.Name, "plugin", pluginName)
 		return continueResult(), nil
 	}
 	backupConfig, err := config.ParseBackupConfig(parameters, s.appConfig)
