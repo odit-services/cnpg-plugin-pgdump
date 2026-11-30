@@ -534,3 +534,4 @@ as end-to-end guarantee.
 - Credentials are read from the secret selected by `backup_user`; by default this is the CNPG application secret: `<cluster>-app`.
 - Databases are discovered with `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate` by default. With `skip_inaccessible_databases: "true"`, discovery adds `has_database_privilege(datname, 'CONNECT')` so databases the configured role cannot connect to are skipped.
 - Retention deletes objects whose backup timestamp in the filename is older than `retention_days`.
+- Trust boundary: `Pre` grants the Cluster Pod service account `get` on the secrets named in the Backup parameters. Anyone who can create `Backup`/`ScheduledBackup` objects for this plugin can therefore expose the named secrets to the Cluster pods — restrict Backup creation RBAC accordingly. Grants accumulate per Cluster and are removed when the plugin is deregistered.
