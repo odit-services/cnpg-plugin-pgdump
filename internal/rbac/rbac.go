@@ -183,7 +183,7 @@ func withSecretsRule(rules []rbacv1.PolicyRule, names []string) (out []rbacv1.Po
 		}
 	}
 	out = append(out, want)
-	return out, !(matched && managed == 1)
+	return out, !matched || managed != 1
 }
 
 func merge(existing, added []string) []string {

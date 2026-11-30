@@ -207,7 +207,9 @@ func deleteSecretAccess(ctx context.Context, kube kubernetes.Interface, cluster 
 // the latest completed one. Backup CRs carry no guaranteed cluster label, so
 // filtering stays client-side and listing follows Continue tokens instead of
 // trusting a single bounded page.
-func (s *Server) latestBackups(ctx context.Context, cluster cnpgv1.Cluster) (finished, completed *cnpgv1.Backup, err error) {
+func (s *Server) latestBackups(
+	ctx context.Context, cluster cnpgv1.Cluster,
+) (finished, completed *cnpgv1.Backup, err error) {
 	if s.dynamicClient == nil {
 		return nil, nil, nil
 	}

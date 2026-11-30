@@ -71,7 +71,9 @@ func TestSetStatusInClusterFindsNewestBeyondFirstPage(t *testing.T) {
 	// must not hide the newest backup.
 	var objs []runtime.Object
 	for i := 0; i < 210; i++ {
-		objs = append(objs, backup(fmt.Sprintf("old-%03d", i), "db", config.PluginName, "completed", "2026-11-01T02:00:00Z", "1"))
+		objs = append(objs, backup(
+			fmt.Sprintf("old-%03d", i), "db", config.PluginName,
+			"completed", "2026-11-01T02:00:00Z", "1"))
 	}
 	objs = append(objs, backup("zzz-newest", "db", config.PluginName, "completed", "2026-11-02T02:00:00Z", "99"))
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
