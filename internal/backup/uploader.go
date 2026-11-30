@@ -34,16 +34,32 @@ type Uploader interface {
 // it, and tests can substitute an in-memory fake.
 type s3API interface {
 	manager.UploadAPIClient
-	GetObject(ctx context.Context, params *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error)
-	HeadObject(ctx context.Context, params *s3.HeadObjectInput, optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
-	DeleteObject(ctx context.Context, params *s3.DeleteObjectInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectOutput, error)
-	ListObjectsV2(ctx context.Context, params *s3.ListObjectsV2Input, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
+	GetObject(
+		ctx context.Context,
+		params *s3.GetObjectInput,
+		optFns ...func(*s3.Options),
+	) (*s3.GetObjectOutput, error)
+	HeadObject(
+		ctx context.Context,
+		params *s3.HeadObjectInput,
+		optFns ...func(*s3.Options),
+	) (*s3.HeadObjectOutput, error)
+	DeleteObject(
+		ctx context.Context,
+		params *s3.DeleteObjectInput,
+		optFns ...func(*s3.Options),
+	) (*s3.DeleteObjectOutput, error)
+	ListObjectsV2(
+		ctx context.Context,
+		params *s3.ListObjectsV2Input,
+		optFns ...func(*s3.Options),
+	) (*s3.ListObjectsV2Output, error)
 }
 
 type S3Uploader struct {
 	bucket string
 	client s3API
-	tm     *manager.Uploader
+	tm     *manager.Uploader //nolint:staticcheck // manager supports CRC64NVME
 }
 
 func NewS3Uploader(ctx context.Context, backupConfig config.BackupConfig) (*S3Uploader, error) {
@@ -75,11 +91,17 @@ func NewS3Uploader(ctx context.Context, backupConfig config.BackupConfig) (*S3Up
 
 // NewS3UploaderWithClient injects a custom S3 API implementation. Tests use it
 // to substitute an in-memory fake.
-func NewS3UploaderWithClient(bucket string, client s3API, optFns ...func(*manager.Uploader)) *S3Uploader {
+//
+//nolint:staticcheck // manager supports CRC64NVME
+func NewS3UploaderWithClient(
+	bucket string,
+	client s3API,
+	optFns ...func(*manager.Uploader), //nolint:staticcheck // manager Uploader type
+) *S3Uploader {
 	return &S3Uploader{
 		bucket: bucket,
 		client: client,
-		tm:     manager.NewUploader(client, optFns...),
+		tm:     manager.NewUploader(client, optFns...), //nolint:staticcheck // manager supports CRC64NVME
 	}
 }
 
@@ -129,7 +151,10 @@ func (u *S3Uploader) Upload(ctx context.Context, localPath, key string) (int64, 
 	return size, nil
 }
 
-func (u *S3Uploader) uploadMainWithCRC(ctx context.Context, localPath, key, shaHex string) (*manager.UploadOutput, error) {
+func (u *S3Uploader) uploadMainWithCRC(
+	ctx context.Context,
+	localPath, key, shaHex string,
+) (*manager.UploadOutput, error) {
 	file, err := os.Open(localPath)
 	if err != nil {
 		return nil, err
@@ -142,6 +167,7 @@ func (u *S3Uploader) uploadMainWithCRC(ctx context.Context, localPath, key, shaH
 	// checksum, so it works for both paths and S3 rejects a mismatch.
 	// manager is used instead of the newer transfermanager because
 	// transfermanager v0.5.15 does not expose CRC64NVME yet.
+	//nolint:staticcheck // manager supports CRC64NVME, transfermanager does not
 	return u.tm.Upload(ctx, &s3.PutObjectInput{
 		Bucket:            aws.String(u.bucket),
 		Key:               aws.String(key),
@@ -177,18 +203,25 @@ func (u *S3Uploader) putSidecar(ctx context.Context, sidecar, shaHex, key string
 // without CRC64NVME (old Ceph/IONOS, old MinIO, ...). It disables SDK
 // auto-checksums, uploads with SHA-256 metadata + sidecar, verifies via Head
 // and by streaming the stored object back and comparing SHA-256.
-func (u *S3Uploader) uploadWithoutChecksum(ctx context.Context, localPath, key, shaHex string, size int64) (int64, error) {
+func (u *S3Uploader) uploadWithoutChecksum(
+	ctx context.Context,
+	localPath, key, shaHex string,
+	size int64,
+) (int64, error) {
 	sidecar := SidecarKey(key)
 
-	fallbackTM := manager.NewUploader(u.client, func(m *manager.Uploader) {
-		m.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
-	})
+	//nolint:staticcheck // manager supports CRC64NVME, transfermanager does not
+	fallbackTM := manager.NewUploader(u.client,
+		func(m *manager.Uploader) { //nolint:staticcheck // fallback needs Uploader type
+			m.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		})
 	file, err := os.Open(localPath)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = file.Close() }()
 
+	//nolint:staticcheck // manager supports CRC64NVME, transfermanager does not
 	if _, err := fallbackTM.Upload(ctx, &s3.PutObjectInput{
 		Bucket:   aws.String(u.bucket),
 		Key:      aws.String(key),

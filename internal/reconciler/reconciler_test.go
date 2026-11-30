@@ -144,7 +144,7 @@ func TestReadBackupUserSecretUsesSuperuserSecret(t *testing.T) {
 }
 
 func TestUpdateBackupStatusCompleted(t *testing.T) {
-	backup := backupObject("app", "logical-backup")
+	backup := backupObject("logical-backup")
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{
 			backupsResource: "BackupList",
@@ -181,7 +181,7 @@ func TestUpdateBackupStatusCompleted(t *testing.T) {
 }
 
 func TestUpdateBackupStatusFailed(t *testing.T) {
-	backup := backupObject("app", "logical-backup")
+	backup := backupObject("logical-backup")
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{
 			backupsResource: "BackupList",
@@ -215,7 +215,7 @@ func TestUpdateBackupStatusFailed(t *testing.T) {
 }
 
 func TestPreIgnoresBackupOfOtherPlugin(t *testing.T) {
-	backup := backupObject("app", "barman-backup")
+	backup := backupObject("barman-backup")
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{
 			backupsResource: "BackupList",
@@ -260,7 +260,7 @@ func TestPreIgnoresBackupOfOtherPlugin(t *testing.T) {
 }
 
 func TestPreFailsOwnPluginWithInvalidConfig(t *testing.T) {
-	backup := backupObject("app", "pgdump-backup")
+	backup := backupObject("pgdump-backup")
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{
 			backupsResource: "BackupList",
@@ -331,9 +331,10 @@ func TestExtractOwnPluginParameters(t *testing.T) {
 			wantOK: false,
 		},
 		{
-			name:       "fallback pluginConfiguration",
-			typed:      nil,
-			raw:        `{"spec":{"pluginConfiguration":{"name":"pgdump-backup.cloudnative-pg.io","parameters":{"bucket":"b"}}}}`,
+			name:  "fallback pluginConfiguration",
+			typed: nil,
+			raw: `{"spec":{"pluginConfiguration":` +
+				`{"name":"pgdump-backup.cloudnative-pg.io","parameters":{"bucket":"b"}}}}`,
 			wantParams: map[string]string{"bucket": "b"},
 			wantOK:     true,
 		},
@@ -375,12 +376,12 @@ func TestExtractOwnPluginParameters(t *testing.T) {
 	}
 }
 
-func backupObject(namespace, name string) *unstructured.Unstructured {
+func backupObject(name string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "postgresql.cnpg.io/v1",
 		"kind":       "Backup",
 		"metadata": map[string]any{
-			"namespace": namespace,
+			"namespace": "app",
 			"name":      name,
 		},
 	}}

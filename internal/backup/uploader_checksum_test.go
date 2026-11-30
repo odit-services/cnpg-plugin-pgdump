@@ -38,9 +38,16 @@ func newFakeS3() *fakeS3 {
 	return &fakeS3{objects: map[string]storedObject{}}
 }
 
-func (f *fakeS3) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
+func (f *fakeS3) PutObject(
+	_ context.Context,
+	in *s3.PutObjectInput,
+	_ ...func(*s3.Options),
+) (*s3.PutObjectOutput, error) {
 	if f.rejectCRC64 && in.ChecksumAlgorithm == types.ChecksumAlgorithmCrc64nvme {
-		return nil, fmt.Errorf("operation error S3: PutObject, https response error StatusCode: 400, api error InvalidRequest: The checksum algorithm CRC64NVME is not supported")
+		return nil, fmt.Errorf(
+			"operation error S3: PutObject, StatusCode: 400, " +
+				"api error InvalidRequest: checksum CRC64NVME not supported",
+		)
 	}
 	body, err := io.ReadAll(in.Body)
 	if err != nil {
@@ -55,11 +62,17 @@ func (f *fakeS3) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*
 	for k, v := range in.Metadata {
 		meta[k] = v
 	}
-	f.objects[aws.ToString(in.Key)] = storedObject{body: body, metadata: meta, crc64: crc, ckType: types.ChecksumTypeFullObject}
+	f.objects[aws.ToString(in.Key)] = storedObject{
+		body: body, metadata: meta, crc64: crc, ckType: types.ChecksumTypeFullObject,
+	}
 	return &s3.PutObjectOutput{ChecksumCRC64NVME: crc, ChecksumType: types.ChecksumTypeFullObject}, nil
 }
 
-func (f *fakeS3) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+func (f *fakeS3) HeadObject(
+	_ context.Context,
+	in *s3.HeadObjectInput,
+	_ ...func(*s3.Options),
+) (*s3.HeadObjectOutput, error) {
 	obj, ok := f.objects[aws.ToString(in.Key)]
 	if !ok {
 		return nil, fmt.Errorf("NoSuchKey")
@@ -93,7 +106,11 @@ func (f *fakeS3) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func
 	}, nil
 }
 
-func (f *fakeS3) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+func (f *fakeS3) GetObject(
+	_ context.Context,
+	in *s3.GetObjectInput,
+	_ ...func(*s3.Options),
+) (*s3.GetObjectOutput, error) {
 	obj, ok := f.objects[aws.ToString(in.Key)]
 	if !ok {
 		return nil, fmt.Errorf("NoSuchKey")
@@ -105,12 +122,20 @@ func (f *fakeS3) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*
 	}, nil
 }
 
-func (f *fakeS3) DeleteObject(_ context.Context, in *s3.DeleteObjectInput, _ ...func(*s3.Options)) (*s3.DeleteObjectOutput, error) {
+func (f *fakeS3) DeleteObject(
+	_ context.Context,
+	in *s3.DeleteObjectInput,
+	_ ...func(*s3.Options),
+) (*s3.DeleteObjectOutput, error) {
 	delete(f.objects, aws.ToString(in.Key))
 	return &s3.DeleteObjectOutput{}, nil
 }
 
-func (f *fakeS3) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+func (f *fakeS3) ListObjectsV2(
+	_ context.Context,
+	in *s3.ListObjectsV2Input,
+	_ ...func(*s3.Options),
+) (*s3.ListObjectsV2Output, error) {
 	var contents []types.Object
 	for k, v := range f.objects {
 		if prefix := aws.ToString(in.Prefix); prefix != "" && !strings.HasPrefix(k, prefix) {
@@ -122,7 +147,11 @@ func (f *fakeS3) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ .
 	return &s3.ListObjectsV2Output{Contents: contents}, nil
 }
 
-func (f *fakeS3) CreateMultipartUpload(context.Context, *s3.CreateMultipartUploadInput, ...func(*s3.Options)) (*s3.CreateMultipartUploadOutput, error) {
+func (f *fakeS3) CreateMultipartUpload(
+	context.Context,
+	*s3.CreateMultipartUploadInput,
+	...func(*s3.Options),
+) (*s3.CreateMultipartUploadOutput, error) {
 	return nil, fmt.Errorf("multipart should not trigger for small test files")
 }
 
@@ -130,11 +159,19 @@ func (f *fakeS3) UploadPart(context.Context, *s3.UploadPartInput, ...func(*s3.Op
 	return nil, fmt.Errorf("multipart should not trigger for small test files")
 }
 
-func (f *fakeS3) CompleteMultipartUpload(context.Context, *s3.CompleteMultipartUploadInput, ...func(*s3.Options)) (*s3.CompleteMultipartUploadOutput, error) {
+func (f *fakeS3) CompleteMultipartUpload(
+	context.Context,
+	*s3.CompleteMultipartUploadInput,
+	...func(*s3.Options),
+) (*s3.CompleteMultipartUploadOutput, error) {
 	return nil, fmt.Errorf("multipart should not trigger for small test files")
 }
 
-func (f *fakeS3) AbortMultipartUpload(context.Context, *s3.AbortMultipartUploadInput, ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error) {
+func (f *fakeS3) AbortMultipartUpload(
+	context.Context,
+	*s3.AbortMultipartUploadInput,
+	...func(*s3.Options),
+) (*s3.AbortMultipartUploadOutput, error) {
 	return &s3.AbortMultipartUploadOutput{}, nil
 }
 
@@ -192,7 +229,8 @@ func TestUploadFailsOnSizeMismatch(t *testing.T) {
 	u := NewS3UploaderWithClient("b", fake)
 	local := writeTempFile(t, "data")
 
-	if _, err := u.Upload(context.Background(), local, "k.dump"); err == nil || !strings.Contains(err.Error(), "size mismatch") {
+	_, err := u.Upload(context.Background(), local, "k.dump")
+	if err == nil || !strings.Contains(err.Error(), "size mismatch") {
 		t.Fatalf("expected size mismatch, got %v", err)
 	}
 	if _, ok := fake.objects["k.dump"]; ok {
@@ -288,7 +326,8 @@ func TestUploadFallsBackWhenCRC64Unsupported(t *testing.T) {
 
 func TestIsChecksumUnsupportedError(t *testing.T) {
 	unsupported := []string{
-		"operation error S3: PutObject, https response error StatusCode: 400, api error InvalidRequest: The checksum algorithm CRC64NVME is not supported",
+		"operation error S3: PutObject, StatusCode: 400, " +
+			"api error InvalidRequest: checksum CRC64NVME not supported",
 		"api error NotImplemented: checksum not implemented",
 		"XAmzContentSHA256Mismatch: UnknownError",
 	}
