@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27-alpine AS builder
+FROM --platform=$BUILDPLATFORM mirror.gcr.io/library/golang:1.27-alpine AS builder
 
 WORKDIR /src
 RUN apk add --no-cache git
@@ -10,12 +10,12 @@ ARG TARGETARCH
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -ldflags "-s -w -X main.version=${VERSION}" -o /out/cnpg-plugin-pgdump .
 
-FROM docker.io/library/postgres:14-alpine AS postgres14
-FROM docker.io/library/postgres:15-alpine AS postgres15
-FROM docker.io/library/postgres:16-alpine AS postgres16
-FROM docker.io/library/postgres:17-alpine AS postgres17
+FROM mirror.gcr.io/library/postgres:14-alpine AS postgres14
+FROM mirror.gcr.io/library/postgres:15-alpine AS postgres15
+FROM mirror.gcr.io/library/postgres:16-alpine AS postgres16
+FROM mirror.gcr.io/library/postgres:17-alpine AS postgres17
 
-FROM docker.io/library/postgres:18-alpine
+FROM mirror.gcr.io/library/postgres:18-alpine
 
 LABEL org.opencontainers.image.source = "https://github.com/odit-services/cnpg-plugin-pgdump"
 
