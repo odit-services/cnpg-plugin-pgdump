@@ -75,8 +75,8 @@ func (s *Server) Pre(
 		return continueResult(), nil
 	}
 
-	parameters, ok := extractParameters(request.GetResourceDefinition(), backup.Spec.PluginConfiguration)
-	if !ok {
+	parameters, handled := extractOwnPluginParameters(request.GetResourceDefinition(), backup.Spec.PluginConfiguration)
+	if !handled {
 		return continueResult(), nil
 	}
 	backupConfig, err := config.ParseBackupConfig(parameters, s.appConfig)
@@ -323,7 +323,7 @@ func clusterKey(namespace, name string) string {
 	return namespace + "/" + name
 }
 
-func extractParameters(raw []byte, typed *cnpgv1.BackupPluginConfiguration) (map[string]string, bool) {
+func extractOwnPluginParameters(raw []byte, typed *cnpgv1.BackupPluginConfiguration) (params map[string]string, handled bool) {
 	if typed != nil && typed.Name == config.PluginName {
 		return typed.Parameters, true
 	}
