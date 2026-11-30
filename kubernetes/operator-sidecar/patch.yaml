@@ -1,7 +1,8 @@
 # Example: run cnpg-plugin-pgdump as a sidecar of the CNPG operator
-# via Unix socket to avoid the 30s remote-plugin timeout (see README,
-# "Large backups (>30s)"). This is a transitional workaround until the
-# backup runs via the instance manager (issue #17 / PR #18).
+# via Unix socket to avoid the 30s remote-plugin timeout.
+# Legacy workaround for pre-sidecar releases only (issue #17):
+# current releases run backups via the injected instance sidecar
+# and don't need this patch.
 #
 # Apply with kustomize on top of your CNPG operator installation, then:
 #   1. Remove (or relabel) the remote plugin Service

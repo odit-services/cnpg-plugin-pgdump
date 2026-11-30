@@ -6,35 +6,6 @@ The backups run in a sidecar (`plugin-pgdump`) that the plugin injects in the Po
 
 The plugin itself (Deployment in `cnpg-system`) validates the `Backup` in `ReconcilerHooks.Pre` and grants the service account of the Cluster pods read access to the secrets the backup uses (Role and RoleBinding `<cluster>-pgdump-backup`), then lets CNPG continue.
 
-## Long backups (>30s)
-
-Remote plugins (separate Deployment + Service, TCP) are subject to a hard-coded
-30s gRPC timeout in CNPG (`defaultNetworkCallTimeout`,
-`timeout.UnaryClientInterceptor` in `internal/cnpi/plugin/connection/remote.go`).
-Unix-socket plugins are not affected.
-
-Backups run in the injected sidecar (`plugin-pgdump`) via the instance manager
-in the background, so they can take as long as needed (`PGDUMP_TIMEOUT`,
-default `12h`) — the former 30s limit for synchronous `Pre` backups (issue
-[#17](https://github.com/odit-services/cnpg-plugin-pgdump/issues/17)) no longer
-applies. Enabling the plugin on a Cluster restarts its pods to add the sidecar.
-
-Legacy workaround for pre-sidecar releases (kept under
-`kubernetes/operator-sidecar/`): run the plugin as a sidecar of
-the CNPG operator via Unix socket instead of the remote Deployment/Service:
-
-1. Patch the operator Deployment with the example in
-   `kubernetes/operator-sidecar/` (shared `emptyDir` on `/plugins`,
-   `--listen-address=unix:///plugins`, own `/tmp`, resource limits).
-2. Remove or relabel the remote plugin Service (`cnpg-plugin-pgdump`),
-   otherwise CNPG prefers TCP (`forceRegistration: true`) and the timeout
-   returns.
-3. Restart the operator (plugin sockets are only discovered at start).
-
-Caveats: shares the operator Pod (CPU/mem, liveness), no mTLS on the socket,
-the sidecar inherits the operator ServiceAccount, chart upgrades may drop the
-patch, and long backups still occupy the single backup worker.
-
 ## Supported PostgreSQL Versions
 
 The image bundles `pg_dump` from these PostgreSQL major versions:
