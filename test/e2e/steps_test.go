@@ -49,6 +49,7 @@ var containerRuntimeFlag = flag.String("container-runtime", envDefault("CONTAINE
 var pluginImageTag = flag.String("plugin-image-tag", envDefault("PLUGIN_IMAGE_TAG", ""), "unique tag for the e2e plugin image; auto-generated if empty")
 var e2eParallelismFlag = flag.Int("parallelism", envDefaultInt("E2E_PARALLELISM", 2), "maximum PostgreSQL versions to test concurrently")
 var e2eRestoreTestFlag = flag.Bool("restore-test", envDefaultBool("E2E_RESTORE_TEST", false), "enable restore-from-S3 test after each backup")
+var e2eTagsFlag = flag.String("e2e-tags", envDefault("E2E_TAGS", ""), "godog tag expression to select scenarios (e.g. \"@small\"); empty runs all")
 
 type suiteState struct {
 	postgresVersions   []string

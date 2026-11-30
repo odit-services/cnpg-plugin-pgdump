@@ -1,6 +1,7 @@
 Feature: Logical pg_dump backups to RustFS
   CloudNativePG clusters can use the pg_dump plugin through ScheduledBackup CRDs.
 
+  @small
   Scenario: ScheduledBackup uploads one dump per database for each PostgreSQL version
     Given a kind cluster for pgdump e2e tests
     And CloudNativePG is installed
@@ -11,6 +12,7 @@ Feature: Logical pg_dump backups to RustFS
     And the postgres pods should contain the backup sidecar
     And I should be able to restore dumps from S3
 
+  @large
   Scenario: Large backup exceeding the old 30s plugin timeout completes
     Given a kind cluster for pgdump e2e tests
     And CloudNativePG is installed
