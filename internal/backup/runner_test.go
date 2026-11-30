@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	cnpgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
 	"github.com/odit-services/cnpg-plugin-pgdump/internal/config"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -147,5 +148,23 @@ func TestSecretNames(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("SecretNames = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestPostgresPort(t *testing.T) {
+	if got := PostgresPort(cnpgv1.Cluster{}); got != DefaultPostgresPort {
+		t.Fatalf("default port = %d, want %d", got, DefaultPostgresPort)
+	}
+	cluster := cnpgv1.Cluster{Spec: cnpgv1.ClusterSpec{PostgresConfiguration: cnpgv1.PostgresConfiguration{
+		Parameters: map[string]string{"port": "55432"},
+	}}}
+	if got := PostgresPort(cluster); got != 55432 {
+		t.Fatalf("custom port = %d, want 55432", got)
+	}
+	invalid := cnpgv1.Cluster{Spec: cnpgv1.ClusterSpec{PostgresConfiguration: cnpgv1.PostgresConfiguration{
+		Parameters: map[string]string{"port": "not-a-port"},
+	}}}
+	if got := PostgresPort(invalid); got != DefaultPostgresPort {
+		t.Fatalf("invalid port fallback = %d, want %d", got, DefaultPostgresPort)
 	}
 }

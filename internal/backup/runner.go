@@ -18,6 +18,9 @@ import (
 // LocalHost is the address of the PostgreSQL instance seen from the instance sidecar.
 const LocalHost = "localhost"
 
+// DefaultPostgresPort is used when the Cluster does not override the PostgreSQL port.
+const DefaultPostgresPort = 5432
+
 // Runner dumps every database of a Cluster and uploads the dumps to S3.
 type Runner struct {
 	AppConfig config.Config
@@ -47,7 +50,7 @@ func (r *Runner) Run(
 
 	conn := Connection{
 		Host:     host,
-		Port:     5432,
+		Port:     PostgresPort(cluster),
 		User:     user,
 		Password: password,
 	}
@@ -187,16 +190,31 @@ func (r *Runner) readBackupUserSecret(
 	return string(secret.Data[corev1.BasicAuthPasswordKey]), string(secret.Data[corev1.BasicAuthUsernameKey]), nil
 }
 
+// postgresSuperuser is the name of the PostgreSQL superuser (CNPG superuser secret).
+const postgresSuperuser = "postgres"
+
 // BackupUserSecretName returns the secret holding the credentials of the backup user.
 func BackupUserSecretName(clusterName, backupUser string) string {
 	switch backupUser {
 	case "", config.DefaultBackupUser:
 		return clusterName + cnpgv1.ApplicationUserSecretSuffix
-	case "postgres":
+	case postgresSuperuser:
 		return clusterName + cnpgv1.SuperUserSecretSuffix
 	default:
 		return clusterName + "-" + backupUser
 	}
+}
+
+// PostgresPort returns the PostgreSQL port of the Cluster, defaulting to 5432.
+// A custom port can be set via postgresql.parameters.port in the Cluster spec.
+func PostgresPort(cluster cnpgv1.Cluster) int {
+	if raw, ok := cluster.Spec.PostgresConfiguration.Parameters["port"]; ok {
+		var port int
+		if _, err := fmt.Sscanf(raw, "%d", &port); err == nil && port > 0 && port <= 65535 {
+			return port
+		}
+	}
+	return DefaultPostgresPort
 }
 
 // BackupID returns the identifier of a backup, used in the object keys.

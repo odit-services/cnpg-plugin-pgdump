@@ -37,6 +37,13 @@ const listDatabasesQuery = "SELECT datname FROM pg_database WHERE datallowconn A
 const listAccessibleDatabasesQuery = "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate " +
 	"AND has_database_privilege(datname, 'CONNECT') ORDER BY datname"
 
+// postgresScheme is the URL scheme and driver name for PostgreSQL connections,
+// and postgresDatabase is the default database for initial connections.
+const (
+	postgresScheme   = "postgres"
+	postgresDatabase = "postgres"
+)
+
 func NewPGDumpExecutor(timeout time.Duration) *PGDumpExecutor {
 	return &PGDumpExecutor{BinaryTemplate: "/usr/local/bin/pg_dump-%s", Timeout: timeout}
 }
@@ -86,16 +93,16 @@ func (e *PGDumpExecutor) ListDatabases(ctx context.Context, conn Connection, ski
 
 func openPostgres(ctx context.Context, conn Connection) (*sql.DB, error) {
 	dsn := url.URL{
-		Scheme: "postgres",
+		Scheme: postgresScheme,
 		User:   url.UserPassword(conn.User, conn.Password),
 		Host:   fmt.Sprintf("%s:%d", conn.Host, conn.Port),
-		Path:   "postgres",
+		Path:   postgresDatabase,
 	}
 	query := dsn.Query()
 	query.Set("sslmode", "disable")
 	dsn.RawQuery = query.Encode()
 
-	db, err := sql.Open("postgres", dsn.String())
+	db, err := sql.Open(postgresScheme, dsn.String())
 	if err != nil {
 		return nil, err
 	}

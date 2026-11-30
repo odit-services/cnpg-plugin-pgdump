@@ -54,9 +54,12 @@ spec:
       serviceAccountName: cnpg-plugin-pgdump
       containers:
         - name: plugin
-          image: platform/cnpg-plugin-pgdump:latest
+          image: platform/cnpg-plugin-pgdump:latest # release workflow rewrites all occurrences to ghcr.io/...:<tag>
           env:
-            # image of the backup sidecar injected in the PostgreSQL pods: same as the plugin
+            # image of the backup sidecar injected in the PostgreSQL pods: must be the same
+            # released image as the plugin (release artifacts already pin both).
+            # With the placeholder above unpatched, Pod creation fails closed instead
+            # of scheduling an ImagePullBackOff init container.
             - name: SIDECAR_IMAGE
               value: platform/cnpg-plugin-pgdump:latest
           ports:

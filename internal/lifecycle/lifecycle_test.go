@@ -40,7 +40,8 @@ func TestInjectSidecar(t *testing.T) {
 
 func TestInjectSidecarRequiresPostgresContainer(t *testing.T) {
 	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "other"}}}
-	if err := InjectSidecar(context.Background(), &spec, cnpgv1.Cluster{}, config.Config{SidecarImage: "plugin:test"}); err == nil {
+	appConfig := config.Config{SidecarImage: "plugin:test"}
+	if err := InjectSidecar(context.Background(), &spec, cnpgv1.Cluster{}, appConfig); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -101,5 +102,12 @@ func TestInjectSidecarIgnoresInvalidResources(t *testing.T) {
 	limits := spec.InitContainers[0].Resources.Limits
 	if _, ok := limits[corev1.ResourceMemory]; ok || limits.Cpu().String() != "1" {
 		t.Fatalf("limits %v", limits)
+	}
+}
+
+func TestInjectSidecarRequiresImage(t *testing.T) {
+	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "postgres"}}}
+	if err := InjectSidecar(context.Background(), &spec, cnpgv1.Cluster{}, config.Config{}); err == nil {
+		t.Fatal("expected error for empty SidecarImage")
 	}
 }

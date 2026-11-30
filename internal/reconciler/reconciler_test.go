@@ -138,7 +138,8 @@ func TestPreGrantsSecretAccessAndContinues(t *testing.T) {
 	kube := kubefake.NewSimpleClientset()
 	server := New(config.Config{}, kube, nil)
 
-	clusterJSON, err := json.Marshal(cnpgv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "app", UID: "uid-1"}})
+	cluster := cnpgv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "app", UID: "uid-1"}}
+	clusterJSON, err := json.Marshal(cluster)
 	if err != nil {
 		t.Fatal(err)
 	}

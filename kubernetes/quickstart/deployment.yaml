@@ -54,9 +54,10 @@ spec:
       serviceAccountName: cnpg-plugin-pgdump
       containers:
         - name: plugin
-          image: platform/cnpg-plugin-pgdump:latest
+          image: platform/cnpg-plugin-pgdump:latest # kustomize newTag rewrites the plugin image; keep SIDECAR_IMAGE in sync
           env:
-            # image of the backup sidecar injected in the PostgreSQL pods: same as the plugin
+            # image of the backup sidecar injected in the PostgreSQL pods: must be the same
+            # released image as the plugin. Unpatched placeholder fails Pod creation closed.
             - name: SIDECAR_IMAGE
               value: platform/cnpg-plugin-pgdump:latest
           ports:

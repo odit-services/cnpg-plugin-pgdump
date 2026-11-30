@@ -8,6 +8,7 @@ import (
 
 	cnpgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
 	cnpgoperator "github.com/cloudnative-pg/cnpg-i/pkg/operator"
+	"github.com/cloudnative-pg/machinery/pkg/log"
 	pgbackup "github.com/odit-services/cnpg-plugin-pgdump/internal/backup"
 	"github.com/odit-services/cnpg-plugin-pgdump/internal/config"
 	"github.com/odit-services/cnpg-plugin-pgdump/internal/lifecycle"
@@ -97,7 +98,9 @@ func (s *Server) SetStatusInCluster(
 
 	last, err := s.lastBackup(ctx, cluster)
 	if err != nil {
-		return nil, err
+		log.FromContext(ctx).Error(err, "Cannot list Backups for status, skipping update",
+			"namespace", cluster.Namespace, "cluster", cluster.Name)
+		return &cnpgoperator.SetStatusInClusterResponse{}, nil
 	}
 	if last.BackupID == "" {
 		return &cnpgoperator.SetStatusInClusterResponse{}, nil
@@ -144,12 +147,14 @@ func (s *Server) Deregister(
 }
 
 // lastBackup returns the result of the latest finished plugin Backup of the Cluster.
+// The list is bounded (Limit) and filtered client-side by spec.cluster.name;
+// Backup CRs carry no guaranteed cluster label, so no LabelSelector is used.
 func (s *Server) lastBackup(ctx context.Context, cluster cnpgv1.Cluster) (pgbackup.Result, error) {
 	if s.dynamicClient == nil {
 		return pgbackup.Result{}, nil
 	}
 	list, err := s.dynamicClient.Resource(backupsResource).Namespace(cluster.Namespace).
-		List(ctx, metav1.ListOptions{})
+		List(ctx, metav1.ListOptions{Limit: 200})
 	if err != nil {
 		return pgbackup.Result{}, err
 	}

@@ -55,6 +55,7 @@ At backup time the plugin reads `SHOW server_version_num` and selects the matchi
 Prerequisites:
 
 - CloudNativePG v1.26+ is installed.
+- Kubernetes v1.29+ (the backup sidecar is a native sidecar init container).
 - `kubectl` is available locally.
 - cert-manager is installed, or `openssl` is available for the manual fallback below.
 - An S3-compatible bucket exists.
@@ -204,6 +205,13 @@ kubectl -n cnpg-system set env deployment/cnpg-plugin-pgdump SIDECAR_IMAGE=ghcr.
 ```
 
 `SIDECAR_IMAGE` is the image of the backup sidecar: use the same image as the plugin.
+
+Upgrade from a pre-sidecar release: update RBAC (`roles`/`rolebindings` get/create/update),
+restart the plugin Deployment, then restart CNPG (plugin capabilities change from
+backup service to lifecycle service is picked up on operator start; CNPG >=1.28.4/>=1.29.2
+reloads plugins without restart) and roll the Clusters once so pods get the sidecar.
+Without `SIDECAR_IMAGE` Pod creation fails closed with a clear error instead of
+scheduling an `ImagePullBackOff` init container.
 
 Use a SemVer tag instead of `main` for production, for example `ghcr.io/odit-services/cnpg-plugin-pgdump:1.2.3`. The GitHub Actions workflow publishes branch, SemVer, and SHA tags to GHCR.
 
@@ -518,7 +526,7 @@ as end-to-end guarantee.
 
 ## Notes
 
-- The sidecar connects to the PostgreSQL instance of its pod: `localhost:5432`.
+- The sidecar connects to the PostgreSQL instance of its pod: `localhost`, port from `postgresql.parameters.port` or `5432`.
 - Credentials are read from the secret selected by `backup_user`; by default this is the CNPG application secret: `<cluster>-app`.
 - Databases are discovered with `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate` by default. With `skip_inaccessible_databases: "true"`, discovery adds `has_database_privilege(datname, 'CONNECT')` so databases the configured role cannot connect to are skipped.
 - Retention deletes objects whose backup timestamp in the filename is older than `retention_days`.

@@ -16,7 +16,7 @@ import (
 func TestSetStatusInClusterUsesLatestFinishedBackup(t *testing.T) {
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{backupsResource: "BackupList"},
-		backup("old", "db", config.PluginName, "completed", "2026-11-01T02:00:00Z", "1"),
+		backup("old", "db", config.PluginName, "failed", "2026-11-01T02:00:00Z", "1"),
 		backup("new", "db", config.PluginName, "completed", "2026-11-02T02:00:00Z", "42"),
 		backup("other-plugin", "db", "barman-cloud.cloudnative-pg.io", "completed", "2026-11-03T02:00:00Z", "7"),
 		backup("other-cluster", "db2", config.PluginName, "completed", "2026-11-03T02:00:00Z", "7"),
@@ -59,9 +59,10 @@ func backup(name, cluster, plugin, phase, stoppedAt, size string) *unstructured.
 
 func TestValidateClusterRejectsInvalidSidecarResources(t *testing.T) {
 	server := New(nil)
-	result, err := server.ValidateClusterCreate(context.Background(), &cnpgoperator.OperatorValidateClusterCreateRequest{
-		Definition: []byte(`{"spec":{"plugins":[{"name":"` + config.PluginName + `","parameters":{"sidecar_memory_limit":"lots"}}]}}`),
-	})
+	definition := []byte(`{"spec":{"plugins":[{"name":"` + config.PluginName +
+		`","parameters":{"sidecar_memory_limit":"lots"}}]}}`)
+	result, err := server.ValidateClusterCreate(context.Background(),
+		&cnpgoperator.OperatorValidateClusterCreateRequest{Definition: definition})
 	if err != nil {
 		t.Fatal(err)
 	}

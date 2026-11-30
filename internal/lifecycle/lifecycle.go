@@ -77,8 +77,9 @@ func (s *Server) LifecycleHook(
 	}
 
 	if s.appConfig.SidecarImage == "" {
-		logger.Error(errors.New("SIDECAR_IMAGE is not set"), "Cannot inject the backup sidecar", "pod", pod.Name)
-		return &cnpglifecycle.OperatorLifecycleResponse{}, nil
+		err := errors.New("SIDECAR_IMAGE is not set")
+		logger.Error(err, "Cannot inject the backup sidecar, failing closed", "pod", pod.Name)
+		return nil, fmt.Errorf("cannot inject backup sidecar for pod %s: %w", pod.Name, err)
 	}
 
 	mutated := pod.DeepCopy()
@@ -99,6 +100,9 @@ func (s *Server) LifecycleHook(
 // InjectSidecar adds the backup sidecar (native sidecar init container) and its volumes to an instance pod spec.
 // An existing sidecar is replaced, so that image and resources changes reach the pods.
 func InjectSidecar(ctx context.Context, spec *corev1.PodSpec, cluster cnpgv1.Cluster, appConfig config.Config) error {
+	if appConfig.SidecarImage == "" {
+		return fmt.Errorf("SIDECAR_IMAGE is not set: refusing to inject backup sidecar for cluster %s", cluster.Name)
+	}
 	// an invalid value must not prevent CNPG from creating the PostgreSQL pods: it is logged and ignored
 	resources, err := SidecarResources(appConfig.SidecarResources, PluginParameters(cluster))
 	if err != nil {
