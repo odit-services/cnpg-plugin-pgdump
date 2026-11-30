@@ -63,8 +63,11 @@ jobs:
             PREV_TAG=$(git tag --list "v${PREV_VER}" "${PREV_VER}" | head -n 1)
           fi
           if [ -n "${PREV_TAG:-}" ]; then
+            # Contributors: commit authors plus Co-authored-by trailers
+            # (squash-merges attribute the merge to one author, co-authors
+            # only appear in trailers as <id>+<login>@users.noreply.github.com).
             THANKS=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${CURR}" \
-              --jq '[.commits[].author.login // empty] | unique | map(select(endswith("[bot]") | not)) | map("@\(.)") | join(", ")' 2>/dev/null || true)
+              --jq '[.commits[] | (.author.login // empty), (.commit.message | [scan("[Cc]o-authored-by:[^\n]*\\+([^@>\n]+)@users\\.noreply\\.github\\.com") | .[0]] | .[])] | unique | map(select(endswith("[bot]") | not)) | map("@\(.)") | join(", ")' 2>/dev/null || true)
             {
               echo ""
               echo ""
