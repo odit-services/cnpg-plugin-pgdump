@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -26,11 +27,12 @@ type Result struct {
 }
 
 // Metadata returns the result fields that CNPG keeps in the Backup status.
+// Lists are JSON-encoded so names containing commas survive the round-trip.
 func (r Result) Metadata() map[string]string {
 	return map[string]string{
-		MetadataDatabases: strings.Join(r.DatabasesBackedUp, ","),
+		MetadataDatabases: encodeList(r.DatabasesBackedUp),
 		MetadataSize:      strconv.FormatInt(r.LastBackupSize, 10),
-		MetadataObjects:   strings.Join(r.Objects, ","),
+		MetadataObjects:   encodeList(r.Objects),
 	}
 }
 
@@ -38,11 +40,13 @@ func (r Result) Metadata() map[string]string {
 func ResultFromBackup(backup cnpgv1.Backup) Result {
 	result := Result{
 		BackupID:          backup.Status.BackupID,
-		DatabasesBackedUp: split(backup.Status.PluginMetadata[MetadataDatabases]),
-		Objects:           split(backup.Status.PluginMetadata[MetadataObjects]),
+		DatabasesBackedUp: decodeList(backup.Status.PluginMetadata[MetadataDatabases]),
+		Objects:           decodeList(backup.Status.PluginMetadata[MetadataObjects]),
 		ErrorMessage:      backup.Status.Error,
 	}
-	result.LastBackupSize, _ = strconv.ParseInt(backup.Status.PluginMetadata[MetadataSize], 10, 64)
+	if size, err := strconv.ParseInt(backup.Status.PluginMetadata[MetadataSize], 10, 64); err == nil {
+		result.LastBackupSize = size
+	}
 	if backup.Status.StartedAt != nil {
 		result.StartedAt = backup.Status.StartedAt.Time
 	}
@@ -52,9 +56,26 @@ func ResultFromBackup(backup cnpgv1.Backup) Result {
 	return result
 }
 
-func split(value string) []string {
+func encodeList(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(values)
+	if err != nil {
+		return strings.Join(values, ",")
+	}
+	return string(raw)
+}
+
+// decodeList reads lists written by Metadata, falling back to the legacy
+// comma-separated format of earlier releases.
+func decodeList(value string) []string {
 	if value == "" {
 		return nil
+	}
+	var values []string
+	if err := json.Unmarshal([]byte(value), &values); err == nil {
+		return values
 	}
 	return strings.Split(value, ",")
 }
