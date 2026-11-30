@@ -4,6 +4,36 @@ CNPG-I plugin for CloudNativePG v1.26+ that performs logical PostgreSQL backups 
 
 The plugin uses `ReconcilerHooks.Pre` for `Backup` reconciliation. On success it returns `BEHAVIOR_TERMINATE`, so the CNPG operator skips its physical backup flow. On failure it logs/stores the error and returns `BEHAVIOR_CONTINUE`.
 
+## Known limitation: backups longer than ~30s
+
+Remote plugins (separate Deployment + Service, TCP) are subject to a hard-coded
+30s gRPC timeout in CNPG (`defaultNetworkCallTimeout`,
+`timeout.UnaryClientInterceptor` in `internal/cnpi/plugin/connection/remote.go`).
+Unix-socket plugins are not affected. Since the whole `pg_dump` + upload runs
+inside `ReconcilerHooks.Pre`, any backup taking longer than ~30s is killed
+(`signal: killed`, `context deadline exceeded`) and retried from scratch — it
+never completes. See issue [#17](https://github.com/odit-services/cnpg-plugin-pgdump/issues/17).
+Additionally the CNPG backup controller serializes backups
+(`MaxConcurrentReconciles: 1`), so one long synchronous `Pre` call blocks all
+other backups.
+
+Transitional workaround (tested, 1 GB in ~33s): run the plugin as a sidecar of
+the CNPG operator via Unix socket instead of the remote Deployment/Service:
+
+1. Patch the operator Deployment with the example in
+   `kubernetes/operator-sidecar/` (shared `emptyDir` on `/plugins`,
+   `--listen-address=unix:///plugins`, own `/tmp`, resource limits).
+2. Remove or relabel the remote plugin Service (`cnpg-plugin-pgdump`),
+   otherwise CNPG prefers TCP (`forceRegistration: true`) and the timeout
+   returns.
+3. Restart the operator (plugin sockets are only discovered at start).
+
+Caveats: shares the operator Pod (CPU/mem, liveness), no mTLS on the socket,
+the sidecar inherits the operator ServiceAccount, chart upgrades may drop the
+patch, and long backups still occupy the single backup worker. The long-term
+fix is executing backups via the instance manager (PR
+[#18](https://github.com/odit-services/cnpg-plugin-pgdump/pull/18)).
+
 ## Supported PostgreSQL Versions
 
 The image bundles `pg_dump` from these PostgreSQL major versions:
