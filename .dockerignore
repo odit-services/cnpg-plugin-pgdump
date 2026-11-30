@@ -1,0 +1,9 @@
+# Keep transient VCS state out of the build context. The T3/agent harness
+# (and any concurrent git operation) creates short-lived directories under
+# .git/objects while a build copies the context, which makes
+# `COPY . .` fail with `lstat .git/objects/tmp_...: no such file or directory`.
+# The builder stage does not need git metadata (VERSION comes via build-arg).
+.git
+# Local tool binaries (e.g. installed linters/release helpers), not needed
+# for the image build.
+.bin
