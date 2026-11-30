@@ -189,6 +189,9 @@ type ParameterError struct {
 // errRequestExceedsLimit reports a request above its limit, which the API server would reject.
 var errRequestExceedsLimit = errors.New("request exceeds limit")
 
+// errNegativeQuantity reports a negative resource quantity, which the API server would reject.
+var errNegativeQuantity = errors.New("quantity must not be negative")
+
 func (e *ParameterError) Error() string {
 	return fmt.Sprintf("invalid %s %q: %v", e.Parameter, e.Value, e.Err)
 }
@@ -220,6 +223,10 @@ func SidecarResources(defaults, parameters map[string]string) (corev1.ResourceRe
 		quantity, err := resource.ParseQuantity(value)
 		if err != nil {
 			errs = append(errs, &ParameterError{Parameter: item.parameter, Value: value, Err: err})
+			continue
+		}
+		if quantity.Sign() < 0 {
+			errs = append(errs, &ParameterError{Parameter: item.parameter, Value: value, Err: errNegativeQuantity})
 			continue
 		}
 		if *item.list == nil {

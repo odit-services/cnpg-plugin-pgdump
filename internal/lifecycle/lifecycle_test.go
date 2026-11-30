@@ -92,6 +92,43 @@ func TestSidecarResourcesRejectsInvalidQuantity(t *testing.T) {
 	}
 }
 
+func TestSidecarResourcesRejectsNegativeQuantity(t *testing.T) {
+	_, err := SidecarResources(nil, map[string]string{"sidecar_memory_request": "-1Mi"})
+	var parameterError *ParameterError
+	if !errors.As(err, &parameterError) || parameterError.Parameter != "sidecar_memory_request" {
+		t.Fatalf("error %v, want negative quantity rejected", err)
+	}
+}
+
+func TestSidecarResourcesRejectsNegativeDefault(t *testing.T) {
+	resources, err := SidecarResources(map[string]string{"sidecar_memory_limit": "-1Mi"}, nil)
+	var parameterError *ParameterError
+	if !errors.As(err, &parameterError) || parameterError.Parameter != "sidecar_memory_limit" {
+		t.Fatalf("error %v, want negative default rejected", err)
+	}
+	if _, ok := resources.Limits[corev1.ResourceMemory]; ok {
+		t.Fatalf("negative limit must be left out, got %v", resources.Limits)
+	}
+}
+
+func TestInjectSidecarIgnoresNegativeResources(t *testing.T) {
+	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "postgres"}}}
+	cluster := cnpgv1.Cluster{Spec: cnpgv1.ClusterSpec{Plugins: []cnpgv1.PluginConfiguration{{
+		Name:       config.PluginName,
+		Parameters: map[string]string{"sidecar_memory_request": "-1Mi", "sidecar_cpu_limit": "1"},
+	}}}}
+
+	if err := InjectSidecar(context.Background(), &spec, cluster, config.Config{SidecarImage: "plugin:test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := spec.InitContainers[0].Resources.Requests[corev1.ResourceMemory]; ok {
+		t.Fatalf("negative request must be left out, got %v", spec.InitContainers[0].Resources.Requests)
+	}
+	if got := spec.InitContainers[0].Resources.Limits.Cpu().String(); got != "1" {
+		t.Fatalf("cpu limit %s, want 1", got)
+	}
+}
+
 func TestInjectSidecarIgnoresInvalidResources(t *testing.T) {
 	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "postgres"}}}
 	cluster := cnpgv1.Cluster{Spec: cnpgv1.ClusterSpec{Plugins: []cnpgv1.PluginConfiguration{{
