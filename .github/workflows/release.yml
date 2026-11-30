@@ -29,7 +29,7 @@ jobs:
         run: |
           mkdir -p dist
           image="${REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
-          sed "s|image: platform/cnpg-plugin-pgdump:latest|image: ${image}|" \
+          sed "s|platform/cnpg-plugin-pgdump:latest|${image}|g" \
             kubernetes/deployment.yaml > dist/cnpg-plugin-pgdump-deployment.yaml
           cp -R kubernetes/quickstart dist/quickstart
           sed -i "s|newTag: main|newTag: ${IMAGE_TAG}|" dist/quickstart/kustomization.yaml
@@ -37,17 +37,45 @@ jobs:
           sed -i "s|targetRevision: main|targetRevision: ${GITHUB_REF_NAME}|" dist/quickstart/argocd/application.yaml
           tar -C dist -czf dist/cnpg-plugin-pgdump-quickstart.tar.gz quickstart
 
-      - name: Extract release notes
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install shikai
+        run: GOBIN=$PWD/.bin go install github.com/nicolaiort/shikai@latest
+
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          tag="${GITHUB_REF_NAME}"
-          version="${tag#v}"
-          awk -v tag="$tag" -v version="$version" '
-            /^### / { line=$0; gsub(/\[|\]\([^)]*\)/, "", line); if (index(line, tag) || index(line, "v" version) || index(line, version)) { capture=1; next } }
-            capture && /^### / { exit }
-            capture { print }
-          ' CHANGELOG.md > dist/release-notes.md
-          if [ ! -s dist/release-notes.md ]; then
-            cp CHANGELOG.md dist/release-notes.md
+          set -u
+          mkdir -p dist
+          # Notes for *this* release only, generated from git history.
+          # (Robust against a stale CHANGELOG.md, e.g. from tag-only releases.)
+          .bin/shikai changelog > dist/release-notes.md
+          # Attribution: thank contributors and link the full diff.
+          CURR="${GITHUB_REF_NAME}"
+          CURR_VER="${CURR#v}"
+          PREV_VER=$(git tag --list 'v*.*.*' '[0-9]*.[0-9]*.[0-9]*' | sed 's/^v//' | sort -uV | awk -v curr="$CURR_VER" '$0 == curr {print prev} {prev = $0}')
+          if [ -n "${PREV_VER:-}" ]; then
+            PREV_TAG=$(git tag --list "v${PREV_VER}" "${PREV_VER}" | head -n 1)
+          fi
+          if [ -n "${PREV_TAG:-}" ]; then
+            THANKS=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${CURR}" \
+              --jq '[.commits[].author.login // empty] | unique | map(select(endswith("[bot]") | not)) | map("@\(.)") | join(", ")' 2>/dev/null || true)
+            {
+              echo ""
+              echo ""
+              if [ -n "$THANKS" ]; then
+                echo "## Contributors"
+                echo ""
+                echo "Thanks to $THANKS for contributing to this release! 🙏"
+                echo ""
+              fi
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${CURR}"
+            } >> dist/release-notes.md
           fi
           cat >> dist/release-notes.md <<'EOF'
 

@@ -4,6 +4,9 @@
   "timezone": "Europe/Berlin",
   "schedule": ["before 8am on every weekday"],
   "labels": ["dependencies"],
+  "constraints": {
+    "go": "1.27"
+  },
   "postUpdateOptions": ["gomodTidy"],
   "packageRules": [
     {
@@ -21,8 +24,20 @@
       "description": "Automerge patch updates once checks pass",
       "matchUpdateTypes": ["patch"],
       "automerge": true
+    },
+    {
+      "description": "Automerge non-major GitHub Actions updates (prevents stale grouped PRs like #13)",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "automerge": true
+    },
+    {
+      "description": "Use chore (not fix) for all dependency bumps; overrides :semanticPrefixFixDepsChoreOthers from config:recommended",
+      "matchPackageNames": ["*"],
+      "semanticCommitType": "chore"
     }
   ],
+  "separateMajorMinor": true,
   "pruneBranchAfterAutomerge": true,
   "pruneStaleBranches": true,
   "registryAliases": {

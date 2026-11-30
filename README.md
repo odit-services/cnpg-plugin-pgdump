@@ -1,8 +1,39 @@
 # CNPG pg_dump Backup Plugin
 
-CNPG-I plugin for CloudNativePG v1.26+ that performs logical PostgreSQL backups with `pg_dump -Fc` and uploads one dump per database to S3.
+CNPG-I plugin for CloudNativePG v1.26+ (tested with v1.30.x) that performs logical PostgreSQL backups with `pg_dump -Fc` and uploads one dump per database to S3.
 
-The plugin uses `ReconcilerHooks.Pre` for `Backup` reconciliation. On success it returns `BEHAVIOR_TERMINATE`, so the CNPG operator skips its physical backup flow. On failure it logs/stores the error and returns `BEHAVIOR_CONTINUE`.
+The backups run in a sidecar (`plugin-pgdump`) that the plugin injects in the PostgreSQL pods of the Clusters using it. CNPG asks the instance manager of the instance chosen for the backup (`spec.backup.target`) to run it, and the instance manager calls the sidecar backup service in the background over a unix socket, so a backup can take as long as needed (`PGDUMP_TIMEOUT`). Enabling the plugin on a Cluster restarts its pods to add the sidecar.
+
+The plugin itself (Deployment in `cnpg-system`) validates the `Backup` in `ReconcilerHooks.Pre` and grants the service account of the Cluster pods read access to the secrets the backup uses (Role and RoleBinding `<cluster>-pgdump-backup`), then lets CNPG continue.
+
+## Long backups (>30s)
+
+Remote plugins (separate Deployment + Service, TCP) are subject to a hard-coded
+30s gRPC timeout in CNPG (`defaultNetworkCallTimeout`,
+`timeout.UnaryClientInterceptor` in `internal/cnpi/plugin/connection/remote.go`).
+Unix-socket plugins are not affected.
+
+Backups run in the injected sidecar (`plugin-pgdump`) via the instance manager
+in the background, so they can take as long as needed (`PGDUMP_TIMEOUT`,
+default `12h`) — the former 30s limit for synchronous `Pre` backups (issue
+[#17](https://github.com/odit-services/cnpg-plugin-pgdump/issues/17)) no longer
+applies. Enabling the plugin on a Cluster restarts its pods to add the sidecar.
+
+Legacy workaround for pre-sidecar releases (kept under
+`kubernetes/operator-sidecar/`): run the plugin as a sidecar of
+the CNPG operator via Unix socket instead of the remote Deployment/Service:
+
+1. Patch the operator Deployment with the example in
+   `kubernetes/operator-sidecar/` (shared `emptyDir` on `/plugins`,
+   `--listen-address=unix:///plugins`, own `/tmp`, resource limits).
+2. Remove or relabel the remote plugin Service (`cnpg-plugin-pgdump`),
+   otherwise CNPG prefers TCP (`forceRegistration: true`) and the timeout
+   returns.
+3. Restart the operator (plugin sockets are only discovered at start).
+
+Caveats: shares the operator Pod (CPU/mem, liveness), no mTLS on the socket,
+the sidecar inherits the operator ServiceAccount, chart upgrades may drop the
+patch, and long backups still occupy the single backup worker.
 
 ## Supported PostgreSQL Versions
 
@@ -22,7 +53,8 @@ At backup time the plugin reads `SHOW server_version_num` and selects the matchi
 
 Prerequisites:
 
-- CloudNativePG v1.26+ is installed.
+- CloudNativePG v1.26+ is installed (E2E tested with v1.30.2).
+- Kubernetes v1.29+ (the backup sidecar is a native sidecar init container).
 - `kubectl` is available locally.
 - cert-manager is installed, or `openssl` is available for the manual fallback below.
 - An S3-compatible bucket exists.
@@ -168,7 +200,17 @@ Deploy the plugin from GHCR:
 ```sh
 kubectl apply -f https://raw.githubusercontent.com/odit-services/cnpg-plugin-pgdump/main/kubernetes/deployment.yaml
 kubectl -n cnpg-system set image deployment/cnpg-plugin-pgdump plugin=ghcr.io/odit-services/cnpg-plugin-pgdump:main
+kubectl -n cnpg-system set env deployment/cnpg-plugin-pgdump SIDECAR_IMAGE=ghcr.io/odit-services/cnpg-plugin-pgdump:main
 ```
+
+`SIDECAR_IMAGE` is the image of the backup sidecar: use the same image as the plugin.
+
+Upgrade from a pre-sidecar release: update RBAC (`roles`/`rolebindings` get/create/update/delete),
+restart the plugin Deployment, then restart CNPG (plugin capabilities change from
+backup service to lifecycle service is picked up on operator start; CNPG >=1.28.4/>=1.29.2
+reloads plugins without restart) and roll the Clusters once so pods get the sidecar.
+Without `SIDECAR_IMAGE` Pod creation fails closed with a clear error instead of
+scheduling an `ImagePullBackOff` init container.
 
 Use a SemVer tag instead of `main` for production, for example `ghcr.io/odit-services/cnpg-plugin-pgdump:1.2.3`. The GitHub Actions workflow publishes branch, SemVer, and SHA tags to GHCR.
 
@@ -304,7 +346,27 @@ Configuration can be set with flags or environment variables:
 
 - `--listen-address`, e.g. `:50051` for TCP or `unix:///plugins` for same-pod socket setups
 - `PGDUMP_TIMEOUT`, default `12h`
-- `PGDUMP_WORKDIR`, default OS temp dir
+- `PGDUMP_WORKDIR`, default OS temp dir (`/work`, an `emptyDir`, in the sidecar)
+- `SIDECAR_IMAGE`, image of the backup sidecar injected in the PostgreSQL pods (no sidecar without it)
+- `SIDECAR_CPU_REQUEST`, `SIDECAR_MEMORY_REQUEST`, `SIDECAR_EPHEMERAL_REQUEST`, `SIDECAR_CPU_LIMIT`, `SIDECAR_MEMORY_LIMIT`, `SIDECAR_EPHEMERAL_LIMIT`, default requests and limits of the sidecar (none by default)
+
+A Cluster can override the sidecar requests and limits with the plugin parameters `sidecar_cpu_request`, `sidecar_memory_request`, `sidecar_ephemeral_request`, `sidecar_cpu_limit`, `sidecar_memory_limit` and `sidecar_ephemeral_limit`, for example to keep the Guaranteed QoS class (requests equal to limits in every container):
+
+```yaml
+spec:
+  plugins:
+    - name: pgdump-backup.cloudnative-pg.io
+      parameters:
+        sidecar_cpu_request: "1"
+        sidecar_cpu_limit: "1"
+        sidecar_memory_request: 256Mi
+        sidecar_memory_limit: 256Mi
+```
+
+Dumps are staged on the node-local `emptyDir` (`/work`) before upload, so a node needs roughly the
+largest database size as free local disk during the backup. Set `sidecar_ephemeral_request`/`limit`
+(or the `SIDECAR_EPHEMERAL_*` defaults) so scheduling accounts for it; without a limit a very large
+dump can fill the node disk and get the instance Pod evicted.
 
 S3 configuration belongs to the `ScheduledBackup`. The plugin does not read S3 settings from Deployment environment variables.
 
@@ -419,9 +481,57 @@ Object keys are written as:
 <path>/<rendered-object-key-template>
 ```
 
+## Integrity
+
+Every dump is checksummed on upload:
+
+- SHA-256 of the dump is computed locally, stored as S3 object metadata
+  (`x-amz-meta-sha256`) and as a `<key>.sha256` sidecar in `sha256sum`
+  format, so a restore can verify with `sha256sum -c` or via `HeadObject`.
+- Uploads send a full-object `CRC64NVME` checksum (`ChecksumType:
+  FULL_OBJECT`), so S3 rejects a corrupted transfer. Large dumps use
+  multipart upload, where `CRC64NVME` stays a full-object checksum.
+  Dumps larger than the 5 GB single-PUT limit are split into parts
+  automatically (fixes #20).
+- After upload the plugin runs `HeadObject` with `ChecksumMode: ENABLED`
+  and fails the backup when size, `sha256` metadata, sidecar, or CRC do not
+  match. Corrupt uploads are deleted.
+- Retention deletes expired dumps together with their `.sha256` sidecars.
+
+Verify manually:
+
+```sh
+aws s3 cp s3://team-backups/logical/ns/cluster/app/backup.dump /tmp/backup.dump
+aws s3 cp s3://team-backups/logical/ns/cluster/app/backup.dump.sha256 /tmp/
+cd /tmp && sha256sum -c backup.dump.sha256
+aws s3api head-object --bucket team-backups --key logical/ns/cluster/app/backup.dump --checksum-mode ENABLED
+```
+
+### S3 compatibility (IONOS, RustFS, MinIO, Wasabi)
+
+- Recent backends with `CRC64NVME`: AWS S3, MinIO >= Jan 2025, current
+  RustFS, Wasabi API, Ceph Tentacle >= 20.2. Uploads use `CRC64NVME`
+  + `FULL_OBJECT`, verified via `HeadObject`.
+- Older backends without `CRC64NVME` (older Ceph/IONOS, old MinIO):
+  the first upload attempt fails with `InvalidRequest`/`NotImplemented`/
+  `XAmzContentSHA256Mismatch` mentioning checksums. The plugin then falls
+  back automatically: SDK auto-checksums disabled
+  (`RequestChecksumCalculationWhenRequired`), upload with SHA-256 metadata
+  + sidecar only, verified via `HeadObject` size/metadata plus a streaming
+  `GetObject` SHA-256 re-check. No config needed; restores still verify via
+  sidecar/`Download`.
+- Real corruption (`BadDigest`, `ChecksumMismatch`) never falls back —
+  the backup fails as intended.
+
+Known quirks: RustFS #2282 returns differing `CRC64NVME` for single- vs
+multipart uploads of identical bytes; the plugin compares S3-to-S3
+(`UploadOutput` vs `HeadObject`), so backups still succeed, with SHA-256
+as end-to-end guarantee.
+
 ## Notes
 
-- The plugin connects through the CNPG read service: `<cluster>-r.<namespace>.svc:5432`.
+- The sidecar connects to the PostgreSQL instance of its pod: `localhost`, port from `postgresql.parameters.port` or `5432`.
 - Credentials are read from the secret selected by `backup_user`; by default this is the CNPG application secret: `<cluster>-app`.
 - Databases are discovered with `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate` by default. With `skip_inaccessible_databases: "true"`, discovery adds `has_database_privilege(datname, 'CONNECT')` so databases the configured role cannot connect to are skipped.
 - Retention deletes objects whose backup timestamp in the filename is older than `retention_days`.
+- Trust boundary: `Pre` grants the Cluster Pod service account `get` on the secrets named in the Backup parameters. Anyone who can create `Backup`/`ScheduledBackup` objects for this plugin can therefore expose the named secrets to the Cluster pods — restrict Backup creation RBAC accordingly. Grants accumulate per Cluster and are removed when the plugin is deregistered.
