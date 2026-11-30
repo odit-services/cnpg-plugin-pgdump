@@ -73,15 +73,28 @@ func validateCluster(definition []byte) ([]*cnpgoperator.ValidationError, error)
 		return nil, err
 	}
 	_, err := lifecycle.SidecarResources(nil, lifecycle.PluginParameters(cluster))
-	var parameterError *lifecycle.ParameterError
-	if errors.As(err, &parameterError) {
-		return []*cnpgoperator.ValidationError{{
+	if err == nil {
+		return nil, nil
+	}
+	var errs []error
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
+	} else {
+		errs = []error{err}
+	}
+	var validationErrors []*cnpgoperator.ValidationError
+	for _, item := range errs {
+		var parameterError *lifecycle.ParameterError
+		if !errors.As(item, &parameterError) {
+			return nil, err
+		}
+		validationErrors = append(validationErrors, &cnpgoperator.ValidationError{
 			PathComponents: []string{"spec", "plugins", config.PluginName, "parameters", parameterError.Parameter},
 			Value:          parameterError.Value,
 			Message:        parameterError.Error(),
-		}}, nil
+		})
 	}
-	return nil, err
+	return validationErrors, nil
 }
 
 func (s *Server) MutateCluster(
@@ -200,7 +213,7 @@ func (s *Server) lastBackup(ctx context.Context, cluster cnpgv1.Cluster) (pgback
 			(backup.Status.Phase != cnpgv1.BackupPhaseCompleted && backup.Status.Phase != cnpgv1.BackupPhaseFailed) {
 			continue
 		}
-		if last == nil || stoppedAt(backup).After(stoppedAt(*last).Time) {
+		if last == nil || isNewer(backup, *last) {
 			last = &backup
 		}
 	}
@@ -208,6 +221,15 @@ func (s *Server) lastBackup(ctx context.Context, cluster cnpgv1.Cluster) (pgback
 		return pgbackup.Result{}, nil
 	}
 	return pgbackup.ResultFromBackup(*last), nil
+}
+
+// isNewer reports whether a finished after b, breaking timestamp ties by name
+// so the choice is deterministic.
+func isNewer(a, b cnpgv1.Backup) bool {
+	if stoppedAt(a).Time.Equal(stoppedAt(b).Time) {
+		return a.Name > b.Name
+	}
+	return stoppedAt(a).After(stoppedAt(b).Time)
 }
 
 func stoppedAt(backup cnpgv1.Backup) metav1.Time {

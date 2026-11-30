@@ -103,3 +103,40 @@ func TestDeregisterDeletesSecretAccess(t *testing.T) {
 		t.Fatalf("binding should be deleted, got %v", err)
 	}
 }
+
+func TestSetStatusInClusterBreaksTimestampTiesByName(t *testing.T) {
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{backupsResource: "BackupList"},
+		backup("aaa", "db", config.PluginName, "completed", "2026-11-02T02:00:00Z", "1"),
+		backup("zzz", "db", config.PluginName, "completed", "2026-11-02T02:00:00Z", "2"),
+	)
+	server := New(nil, client)
+
+	response, err := server.SetStatusInCluster(context.Background(), &cnpgoperator.SetStatusInClusterRequest{
+		Cluster: []byte(`{"metadata":{"name":"db","namespace":"app"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status map[string]any
+	if err := json.Unmarshal(response.GetJsonStatus(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status["backup_id"] != "zzz-id" {
+		t.Fatalf("backup_id %v, want zzz-id (tiebreak by name)", status["backup_id"])
+	}
+}
+
+func TestValidateClusterReportsAllInvalidResources(t *testing.T) {
+	server := New(nil, nil)
+	definition := []byte(`{"spec":{"plugins":[{"name":"` + config.PluginName +
+		`","parameters":{"sidecar_memory_limit":"lots","sidecar_cpu_limit":"lots"}}]}}`)
+	result, err := server.ValidateClusterCreate(context.Background(),
+		&cnpgoperator.OperatorValidateClusterCreateRequest{Definition: definition})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.GetValidationErrors()) != 2 {
+		t.Fatalf("validation errors %v, want 2", result.GetValidationErrors())
+	}
+}
