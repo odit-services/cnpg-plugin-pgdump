@@ -1,6 +1,6 @@
 # CNPG pg_dump Backup Plugin
 
-CNPG-I plugin for CloudNativePG v1.26+ that performs logical PostgreSQL backups with `pg_dump -Fc` and uploads one dump per database to S3.
+CNPG-I plugin for CloudNativePG v1.26+ (tested with v1.30.x) that performs logical PostgreSQL backups with `pg_dump -Fc` and uploads one dump per database to S3.
 
 The backups run in a sidecar (`plugin-pgdump`) that the plugin injects in the PostgreSQL pods of the Clusters using it. CNPG asks the instance manager of the instance chosen for the backup (`spec.backup.target`) to run it, and the instance manager calls the sidecar backup service in the background over a unix socket, so a backup can take as long as needed (`PGDUMP_TIMEOUT`). Enabling the plugin on a Cluster restarts its pods to add the sidecar.
 
@@ -54,7 +54,7 @@ At backup time the plugin reads `SHOW server_version_num` and selects the matchi
 
 Prerequisites:
 
-- CloudNativePG v1.26+ is installed.
+- CloudNativePG v1.26+ is installed (E2E tested with v1.30.2).
 - Kubernetes v1.29+ (the backup sidecar is a native sidecar init container).
 - `kubectl` is available locally.
 - cert-manager is installed, or `openssl` is available for the manual fallback below.
