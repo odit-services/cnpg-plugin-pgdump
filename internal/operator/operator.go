@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 
 	cnpgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
@@ -26,6 +27,10 @@ var backupsResource = schema.GroupVersionResource{Group: "postgresql.cnpg.io", V
 // backupListLimit bounds a single Backup List call; listing follows Continue
 // tokens so clusters with more backups still report the latest one.
 const backupListLimit = 200
+
+// maxBackupListPages bounds pagination so a misbehaving API server that
+// repeats Continue tokens cannot hang status updates forever.
+const maxBackupListPages = 100
 
 type Server struct {
 	cnpgoperator.UnimplementedOperatorServer
@@ -222,7 +227,10 @@ func (s *Server) latestBackups(
 		return nil, nil, nil
 	}
 	continueToken := ""
-	for {
+	for pages := 0; ; pages++ {
+		if pages >= maxBackupListPages {
+			return nil, nil, fmt.Errorf("listing backups exceeded %d pages", maxBackupListPages)
+		}
 		list, err := s.dynamicClient.Resource(backupsResource).Namespace(cluster.Namespace).
 			List(ctx, metav1.ListOptions{Limit: backupListLimit, Continue: continueToken})
 		if err != nil {

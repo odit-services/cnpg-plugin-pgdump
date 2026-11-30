@@ -334,3 +334,42 @@ func TestValidateClusterReportsAllInvalidResources(t *testing.T) {
 		t.Fatalf("validation errors %v, want 2", result.GetValidationErrors())
 	}
 }
+
+func TestLatestBackupsTerminatesOnRepeatedContinue(t *testing.T) {
+	// A misbehaving API server repeating the same Continue token must not
+	// hang status updates: pagination is bounded.
+	server := New(nil, stuckDynamic{Interface: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())})
+	_, _, err := server.latestBackups(context.Background(),
+		cnpgv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "app"}})
+	if err == nil {
+		t.Fatal("want error when pagination exceeds the page bound")
+	}
+}
+
+// stuckDynamic always returns a non-empty Continue token, simulating a
+// misbehaving API server.
+type stuckDynamic struct {
+	dynamic.Interface
+}
+
+func (s stuckDynamic) Resource(resource schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
+	return stuckNamespaceable{NamespaceableResourceInterface: s.Interface.Resource(resource)}
+}
+
+type stuckNamespaceable struct {
+	dynamic.NamespaceableResourceInterface
+}
+
+func (s stuckNamespaceable) Namespace(ns string) dynamic.ResourceInterface {
+	return stuckResource{ResourceInterface: s.NamespaceableResourceInterface.Namespace(ns)}
+}
+
+type stuckResource struct {
+	dynamic.ResourceInterface
+}
+
+func (s stuckResource) List(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetContinue("stuck")
+	return list, nil
+}
