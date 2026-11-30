@@ -1,8 +1,19 @@
 package backup
 
 import (
-	"sync"
+	"encoding/json"
+	"strconv"
+	"strings"
 	"time"
+
+	cnpgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
+)
+
+// Keys of the backup result metadata, stored by CNPG in the Backup status (pluginMetadata).
+const (
+	MetadataDatabases = "databases"
+	MetadataSize      = "size"
+	MetadataObjects   = "objects"
 )
 
 type Result struct {
@@ -15,26 +26,56 @@ type Result struct {
 	ErrorMessage      string    `json:"error_message,omitempty"`
 }
 
-type Store struct {
-	mu   sync.Mutex
-	last map[string]Result
+// Metadata returns the result fields that CNPG keeps in the Backup status.
+// Lists are JSON-encoded so names containing commas survive the round-trip.
+func (r Result) Metadata() map[string]string {
+	return map[string]string{
+		MetadataDatabases: encodeList(r.DatabasesBackedUp),
+		MetadataSize:      strconv.FormatInt(r.LastBackupSize, 10),
+		MetadataObjects:   encodeList(r.Objects),
+	}
 }
 
-func (s *Store) Set(clusterKey string, result Result) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.last == nil {
-		s.last = map[string]Result{}
+// ResultFromBackup rebuilds the result of a finished Backup from its status.
+func ResultFromBackup(backup cnpgv1.Backup) Result {
+	result := Result{
+		BackupID:          backup.Status.BackupID,
+		DatabasesBackedUp: decodeList(backup.Status.PluginMetadata[MetadataDatabases]),
+		Objects:           decodeList(backup.Status.PluginMetadata[MetadataObjects]),
+		ErrorMessage:      backup.Status.Error,
 	}
-	if result.BackupID == "" {
-		delete(s.last, clusterKey)
-		return
+	if size, err := strconv.ParseInt(backup.Status.PluginMetadata[MetadataSize], 10, 64); err == nil {
+		result.LastBackupSize = size
 	}
-	s.last[clusterKey] = result
+	if backup.Status.StartedAt != nil {
+		result.StartedAt = backup.Status.StartedAt.Time
+	}
+	if backup.Status.StoppedAt != nil {
+		result.StoppedAt = backup.Status.StoppedAt.Time
+	}
+	return result
 }
 
-func (s *Store) Last(clusterKey string) Result {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.last[clusterKey]
+func encodeList(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(values)
+	if err != nil {
+		return strings.Join(values, ",")
+	}
+	return string(raw)
+}
+
+// decodeList reads lists written by Metadata, falling back to the legacy
+// comma-separated format of earlier releases.
+func decodeList(value string) []string {
+	if value == "" {
+		return nil
+	}
+	var values []string
+	if err := json.Unmarshal([]byte(value), &values); err == nil {
+		return values
+	}
+	return strings.Split(value, ",")
 }

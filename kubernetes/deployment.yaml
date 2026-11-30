@@ -9,15 +9,22 @@ kind: ClusterRole
 metadata:
   name: cnpg-plugin-pgdump
 rules:
+  # The plugin never reads Secrets itself, but Kubernetes refuses to grant
+  # permissions the granter does not hold (escalation prevention): creating
+  # the per-Cluster Role with secrets get requires secrets get here.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "list"]
+    verbs: ["get"]
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters", "backups"]
     verbs: ["get", "list"]
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["backups/status"]
     verbs: ["patch"]
+  # lets the backup sidecar (service account of the Cluster pods) read the secrets of the backups
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["get", "create", "update", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -50,7 +57,14 @@ spec:
       serviceAccountName: cnpg-plugin-pgdump
       containers:
         - name: plugin
-          image: platform/cnpg-plugin-pgdump:latest
+          image: platform/cnpg-plugin-pgdump:latest # release workflow rewrites all occurrences to ghcr.io/...:<tag>
+          env:
+            # image of the backup sidecar injected in the PostgreSQL pods: must be the same
+            # released image as the plugin (release artifacts already pin both).
+            # With the placeholder above unpatched, Pod creation fails closed instead
+            # of scheduling an ImagePullBackOff init container.
+            - name: SIDECAR_IMAGE
+              value: platform/cnpg-plugin-pgdump:latest
           ports:
             - containerPort: 50051
               protocol: TCP

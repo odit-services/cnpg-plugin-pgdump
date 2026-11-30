@@ -35,7 +35,7 @@ const (
 	registryPort     = "5001"
 	kindNodeImage    = "docker.io/kindest/node:v1.32.5"
 	pluginImageBase  = "localhost:5001/cnpg-plugin-pgdump"
-	cnpgVersion      = "1.26.0"
+	cnpgVersion      = "1.30.2"
 	e2eNamespace     = "pgdump-e2e"
 	rustFSAccessKey  = "rustfsadmin"
 	rustFSSecretKey  = "rustfsadmin"
@@ -49,6 +49,7 @@ var containerRuntimeFlag = flag.String("container-runtime", envDefault("CONTAINE
 var pluginImageTag = flag.String("plugin-image-tag", envDefault("PLUGIN_IMAGE_TAG", ""), "unique tag for the e2e plugin image; auto-generated if empty")
 var e2eParallelismFlag = flag.Int("parallelism", envDefaultInt("E2E_PARALLELISM", 2), "maximum PostgreSQL versions to test concurrently")
 var e2eRestoreTestFlag = flag.Bool("restore-test", envDefaultBool("E2E_RESTORE_TEST", false), "enable restore-from-S3 test after each backup")
+var e2eTagsFlag = flag.String("e2e-tags", envDefault("E2E_TAGS", ""), "godog tag expression to select scenarios (e.g. \"@small\"); empty runs all")
 
 type suiteState struct {
 	postgresVersions   []string
@@ -57,6 +58,8 @@ type suiteState struct {
 	pluginImage        string
 	mu                 sync.Mutex
 	restoreTestEnabled bool
+	clusters           []string
+	largeCluster       string
 }
 
 func InitializeScenario(ctx *godog.ScenarioContext) {
@@ -78,7 +81,11 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Step(`^the pgdump plugin is deployed$`, state.thePgdumpPluginIsDeployed)
 	ctx.Step(`^I run logical backups for the configured PostgreSQL versions$`, state.iRunLogicalBackupsForTheConfiguredPostgreSQLVersions)
 	ctx.Step(`^every PostgreSQL version should have uploaded dumps to RustFS$`, state.everyPostgreSQLVersionShouldHaveUploadedDumpsToRustFS)
+	ctx.Step(`^the postgres pods should contain the backup sidecar$`, state.thePostgresPodsShouldContainTheBackupSidecar)
 	ctx.Step(`^I should be able to restore dumps from S3$`, state.iShouldBeAbleToRestoreDumpsFromS3)
+	ctx.Step(`^I run a large logical backup beyond the 30s timeout$`, state.iRunALargeLogicalBackupBeyondThe30sTimeout)
+	ctx.Step(`^the large backup should complete and upload dumps to RustFS$`, state.theLargeBackupShouldCompleteAndUploadDumpsToRustFS)
+	ctx.Step(`^the large backup should have taken longer than 30 seconds$`, state.theLargeBackupShouldHaveTakenLongerThan30Seconds)
 }
 
 func (s *suiteState) aKindClusterForPgdumpE2ETests(ctx context.Context) error {
@@ -266,7 +273,7 @@ func (s *suiteState) runLogicalBackupForVersion(ctx context.Context, version str
 	if _, err := kubectlApply(ctx, scheduledBackupManifest(scheduledBackupName, cluster)); err != nil {
 		return fmt.Errorf("PostgreSQL %s scheduled backup apply: %w", version, err)
 	}
-	if err := s.waitForBackup(ctx, cluster); err != nil {
+	if err := s.waitForBackupWithTimeout(ctx, cluster, 2*time.Minute); err != nil {
 		return fmt.Errorf("PostgreSQL %s wait for backup: %w", version, err)
 	}
 	if err := s.waitForS3Objects(ctx, prefix, 3); err != nil {
@@ -281,6 +288,7 @@ func (s *suiteState) runLogicalBackupForVersion(ctx context.Context, version str
 
 	s.mu.Lock()
 	s.verifiedVersions[version] = true
+	s.clusters = append(s.clusters, cluster)
 	s.mu.Unlock()
 	return nil
 }
@@ -476,7 +484,11 @@ func seedSampleData(ctx context.Context, cluster string) error {
 }
 
 func (s *suiteState) waitForBackup(ctx context.Context, cluster string) error {
-	return waitFor(ctx, 2*time.Minute, func(ctx context.Context) error {
+	return s.waitForBackupWithTimeout(ctx, cluster, 2*time.Minute)
+}
+
+func (s *suiteState) waitForBackupWithTimeout(ctx context.Context, cluster string, timeout time.Duration) error {
+	return waitFor(ctx, timeout, func(ctx context.Context) error {
 		out, err := command(ctx, "kubectl", "-n", e2eNamespace, "get", "backup", "-l", "cnpg.io/cluster="+cluster, "-o", "jsonpath={range .items[*]}{.status.phase}{\"\\n\"}{end}")
 		if err != nil {
 			return err
@@ -490,6 +502,111 @@ func (s *suiteState) waitForBackup(ctx context.Context, cluster string) error {
 		}
 		return nil
 	})
+}
+
+func (s *suiteState) thePostgresPodsShouldContainTheBackupSidecar(ctx context.Context) error {
+	s.mu.Lock()
+	clusters := append([]string{}, s.clusters...)
+	s.mu.Unlock()
+	if len(clusters) == 0 {
+		return errors.New("no clusters tracked for sidecar check")
+	}
+	for _, cluster := range clusters {
+		out, err := command(ctx, "kubectl", "-n", e2eNamespace, "get", "pod",
+			"-l", "cnpg.io/cluster="+cluster,
+			"-o", `jsonpath={range .items[*].spec.initContainers[*]}{.name}{"\n"}{end}`)
+		if err != nil {
+			return fmt.Errorf("list pods of %s: %w", cluster, err)
+		}
+		if !containsLine(out, "plugin-pgdump") {
+			return fmt.Errorf("cluster %s has no plugin-pgdump sidecar, init containers:\n%s", cluster, out)
+		}
+	}
+	return nil
+}
+
+// iRunALargeLogicalBackupBeyondThe30sTimeout seeds ~1.3 GB of incompressible
+// data and backs it up. pg_dump of that size takes well over 30 seconds, so a
+// completed backup proves the old ReconcilerHooks.Pre timeout (issue #17) is gone.
+func (s *suiteState) iRunALargeLogicalBackupBeyondThe30sTimeout(ctx context.Context) error {
+	if len(s.postgresVersions) == 0 {
+		return errors.New("no PostgreSQL versions configured")
+	}
+	version := s.postgresVersions[0]
+	cluster := "pgdump-pg" + version + "-large"
+	scheduledBackupName := "logical-" + cluster
+	prefix := fmt.Sprintf("logical/%s/%s/", e2eNamespace, cluster)
+
+	if err := s.cleanBackupArtifacts(ctx, cluster, scheduledBackupName, prefix); err != nil {
+		return fmt.Errorf("large backup cleanup: %w", err)
+	}
+	_, _ = command(ctx, "kubectl", "-n", e2eNamespace, "delete", "cluster", cluster, "--ignore-not-found", "--timeout=120s")
+	if _, err := kubectlApply(ctx, cnpgLargeClusterManifest(cluster, version)); err != nil {
+		return fmt.Errorf("large cluster apply: %w", err)
+	}
+	if err := waitForClusterReady(ctx, cluster); err != nil {
+		return fmt.Errorf("large cluster ready: %w", err)
+	}
+	if err := seedLargeData(ctx, cluster); err != nil {
+		return fmt.Errorf("large seed data: %w", err)
+	}
+	if _, err := kubectlApply(ctx, scheduledBackupManifest(scheduledBackupName, cluster)); err != nil {
+		return fmt.Errorf("large scheduled backup apply: %w", err)
+	}
+	if err := s.waitForBackupWithTimeout(ctx, cluster, 15*time.Minute); err != nil {
+		return fmt.Errorf("large wait for backup: %w", err)
+	}
+	if err := s.waitForS3Objects(ctx, prefix, 2); err != nil {
+		return fmt.Errorf("large wait for dumps: %w", err)
+	}
+
+	s.mu.Lock()
+	s.clusters = append(s.clusters, cluster)
+	s.largeCluster = cluster
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *suiteState) theLargeBackupShouldCompleteAndUploadDumpsToRustFS(ctx context.Context) error {
+	s.mu.Lock()
+	cluster := s.largeCluster
+	s.mu.Unlock()
+	if cluster == "" {
+		return errors.New("no large backup was run")
+	}
+	prefix := fmt.Sprintf("logical/%s/%s/", e2eNamespace, cluster)
+	return s.waitForS3Objects(ctx, prefix, 2)
+}
+
+func (s *suiteState) theLargeBackupShouldHaveTakenLongerThan30Seconds(ctx context.Context) error {
+	s.mu.Lock()
+	cluster := s.largeCluster
+	s.mu.Unlock()
+	if cluster == "" {
+		return errors.New("no large backup was run")
+	}
+	out, err := command(ctx, "kubectl", "-n", e2eNamespace, "get", "backup",
+		"-l", "cnpg.io/cluster="+cluster,
+		"-o", "jsonpath={.items[0].status.startedAt} {.items[0].status.stoppedAt}")
+	if err != nil {
+		return fmt.Errorf("get large backup status: %w", err)
+	}
+	fields := strings.Fields(strings.TrimSpace(out))
+	if len(fields) != 2 {
+		return fmt.Errorf("expected startedAt and stoppedAt, got %q", out)
+	}
+	started, err := time.Parse(time.RFC3339, fields[0])
+	if err != nil {
+		return fmt.Errorf("parse startedAt %q: %w", fields[0], err)
+	}
+	stopped, err := time.Parse(time.RFC3339, fields[1])
+	if err != nil {
+		return fmt.Errorf("parse stoppedAt %q: %w", fields[1], err)
+	}
+	if stopped.Sub(started) < 30*time.Second {
+		return fmt.Errorf("large backup took only %s, want more than 30s to prove the timeout fix", stopped.Sub(started))
+	}
+	return nil
 }
 
 func (s *suiteState) waitForS3Objects(ctx context.Context, prefix string, want int) error {
@@ -854,6 +971,27 @@ func indentPEM(value []byte) string {
 	return strings.Join(lines, "\n")
 }
 
+func seedLargeData(ctx context.Context, cluster string) error {
+	pod := cluster + "-1"
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS e2e_big (id SERIAL PRIMARY KEY, payload TEXT NOT NULL)`,
+		`TRUNCATE e2e_big`,
+		// 20 distinct hashes per row (~640 incompressible bytes), 3M rows ~= 2 GB heap,
+		// ~1 GB dump: pg_dump -Fc takes ~50s even on fast disks, with comfortable
+		// margin over the 30s timeout being proven gone (issue #17).
+		// NOTE: repeat() of a single hash would compress ~20:1 and defeat the purpose.
+		`INSERT INTO e2e_big (payload) SELECT string_agg(md5((g * 20 + i)::text), '')
+		  FROM generate_series(1, 3000000) g CROSS JOIN generate_series(0, 19) i GROUP BY g`,
+		`GRANT SELECT ON e2e_big TO app`,
+	}
+	for _, stmt := range statements {
+		if err := execInPod(ctx, pod, "app", stmt); err != nil {
+			return fmt.Errorf("seed large %s: %w", stmt[:40], err)
+		}
+	}
+	return nil
+}
+
 func cnpgClusterManifest(cluster, version string) string {
 	return fmt.Sprintf(`
 apiVersion: postgresql.cnpg.io/v1
@@ -874,6 +1012,29 @@ spec:
       owner: app
   storage:
     size: 1Gi
+`, cluster, e2eNamespace, version)
+}
+
+func cnpgLargeClusterManifest(cluster, version string) string {
+	return fmt.Sprintf(`
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:%[3]s
+  enableSuperuserAccess: true
+  plugins:
+    - name: pgdump-backup.cloudnative-pg.io
+      enabled: true
+  bootstrap:
+    initdb:
+      database: app
+      owner: app
+  storage:
+    size: 10Gi
 `, cluster, e2eNamespace, version)
 }
 
