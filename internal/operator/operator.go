@@ -117,26 +117,32 @@ func (s *Server) SetStatusInCluster(
 		return nil, err
 	}
 
-	last, err := s.lastBackup(ctx, cluster)
+	last, completed, err := s.latestBackups(ctx, cluster)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "Cannot list Backups for status, skipping update",
 			"namespace", cluster.Namespace, "cluster", cluster.Name)
 		return &cnpgoperator.SetStatusInClusterResponse{}, nil
 	}
-	if last.BackupID == "" {
+	if last == nil {
+		return &cnpgoperator.SetStatusInClusterResponse{}, nil
+	}
+	finished := pgbackup.ResultFromBackup(*last)
+	if finished.BackupID == "" {
 		return &cnpgoperator.SetStatusInClusterResponse{}, nil
 	}
 
 	status := map[string]any{
-		"last_successful_backup": last.StoppedAt.Format("2006-01-02T15:04:05Z07:00"),
-		"last_backup_size":       last.LastBackupSize,
-		"databases_backed_up":    last.DatabasesBackedUp,
-		"backup_id":              last.BackupID,
-		"objects":                last.Objects,
+		"backup_id": finished.BackupID,
 	}
-	if last.ErrorMessage != "" {
-		status["error_message"] = last.ErrorMessage
-		delete(status, "last_successful_backup")
+	if completed != nil {
+		successful := pgbackup.ResultFromBackup(*completed)
+		status["last_successful_backup"] = successful.StoppedAt.Format("2006-01-02T15:04:05Z07:00")
+		status["last_backup_size"] = successful.LastBackupSize
+		status["databases_backed_up"] = successful.DatabasesBackedUp
+		status["objects"] = successful.Objects
+	}
+	if finished.ErrorMessage != "" {
+		status["error_message"] = finished.ErrorMessage
 	}
 
 	jsonStatus, err := json.Marshal(status)
@@ -144,12 +150,16 @@ func (s *Server) SetStatusInCluster(
 		return nil, err
 	}
 	clusterKey := cluster.Namespace + "/" + cluster.Name
+	cacheKey := last.Name + "/"
+	if completed != nil {
+		cacheKey += completed.Name
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.published[clusterKey] == last.BackupID {
+	if s.published[clusterKey] == cacheKey {
 		return &cnpgoperator.SetStatusInClusterResponse{}, nil
 	}
-	s.published[clusterKey] = last.BackupID
+	s.published[clusterKey] = cacheKey
 	return &cnpgoperator.SetStatusInClusterResponse{JsonStatus: jsonStatus}, nil
 }
 
@@ -193,20 +203,20 @@ func deleteSecretAccess(ctx context.Context, kube kubernetes.Interface, cluster 
 	return nil
 }
 
-// lastBackup returns the result of the latest finished plugin Backup of the Cluster.
-// Backup CRs carry no guaranteed cluster label, so filtering stays client-side and
-// listing follows Continue tokens instead of trusting a single bounded page.
-func (s *Server) lastBackup(ctx context.Context, cluster cnpgv1.Cluster) (pgbackup.Result, error) {
+// latestBackups returns the latest finished plugin Backup of the Cluster and
+// the latest completed one. Backup CRs carry no guaranteed cluster label, so
+// filtering stays client-side and listing follows Continue tokens instead of
+// trusting a single bounded page.
+func (s *Server) latestBackups(ctx context.Context, cluster cnpgv1.Cluster) (finished, completed *cnpgv1.Backup, err error) {
 	if s.dynamicClient == nil {
-		return pgbackup.Result{}, nil
+		return nil, nil, nil
 	}
-	var last *cnpgv1.Backup
 	continueToken := ""
 	for {
 		list, err := s.dynamicClient.Resource(backupsResource).Namespace(cluster.Namespace).
 			List(ctx, metav1.ListOptions{Limit: backupListLimit, Continue: continueToken})
 		if err != nil {
-			return pgbackup.Result{}, err
+			return nil, nil, err
 		}
 
 		for i := range list.Items {
@@ -219,8 +229,12 @@ func (s *Server) lastBackup(ctx context.Context, cluster cnpgv1.Cluster) (pgback
 				(backup.Status.Phase != cnpgv1.BackupPhaseCompleted && backup.Status.Phase != cnpgv1.BackupPhaseFailed) {
 				continue
 			}
-			if last == nil || isNewer(backup, *last) {
-				last = &backup
+			if finished == nil || isNewer(backup, *finished) {
+				finished = &backup
+			}
+			if backup.Status.Phase == cnpgv1.BackupPhaseCompleted &&
+				(completed == nil || isNewer(backup, *completed)) {
+				completed = &backup
 			}
 		}
 		if list.GetContinue() == "" {
@@ -228,10 +242,7 @@ func (s *Server) lastBackup(ctx context.Context, cluster cnpgv1.Cluster) (pgback
 		}
 		continueToken = list.GetContinue()
 	}
-	if last == nil {
-		return pgbackup.Result{}, nil
-	}
-	return pgbackup.ResultFromBackup(*last), nil
+	return finished, completed, nil
 }
 
 // isNewer reports whether a finished after b, breaking timestamp ties by name

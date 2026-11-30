@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"testing"
+	"time"
 
 	cnpgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
 	cnpgoperator "github.com/cloudnative-pg/cnpg-i/pkg/operator"
@@ -182,6 +183,81 @@ func TestDeregisterDeletesSecretAccess(t *testing.T) {
 		ctx, "db-pgdump-backup", metav1.GetOptions{},
 	); !apierrors.IsNotFound(err) {
 		t.Fatalf("binding should be deleted, got %v", err)
+	}
+}
+
+func TestSetStatusInClusterFailedKeepsLastSuccessfulBackup(t *testing.T) {
+	good := backup("good", "db", config.PluginName, "completed", "2026-11-01T02:00:00Z", "42")
+	bad := backup("bad", "db", config.PluginName, "failed", "2026-11-02T02:00:00Z", "0")
+	if err := unstructured.SetNestedField(bad.Object, "pg_dump failed", "status", "error"); err != nil {
+		t.Fatal(err)
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{backupsResource: "BackupList"},
+		good, bad,
+	)
+	server := New(nil, client)
+
+	response, err := server.SetStatusInCluster(context.Background(), &cnpgoperator.SetStatusInClusterRequest{
+		Cluster: []byte(`{"metadata":{"name":"db","namespace":"app"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status map[string]any
+	if err := json.Unmarshal(response.GetJsonStatus(), &status); err != nil {
+		t.Fatal(err)
+	}
+	// The failed attempt is reported, but sizes still come from the last success.
+	if status["backup_id"] != "bad-id" {
+		t.Fatalf("backup_id %v, want bad-id", status["backup_id"])
+	}
+	if status["error_message"] != "pg_dump failed" {
+		t.Fatalf("error_message %v", status["error_message"])
+	}
+	if status["last_backup_size"] != float64(42) {
+		t.Fatalf("last_backup_size %v, want 42 from the completed backup", status["last_backup_size"])
+	}
+	gotTs, err := time.Parse(time.RFC3339, status["last_successful_backup"].(string))
+	if err != nil {
+		t.Fatalf("last_successful_backup %v: %v", status["last_successful_backup"], err)
+	}
+	if wantTs := time.Date(2026, 11, 1, 2, 0, 0, 0, time.UTC); !gotTs.Equal(wantTs) {
+		t.Fatalf("last_successful_backup %v, want the completed backup timestamp %v", gotTs, wantTs)
+	}
+}
+
+func TestSetStatusInClusterFailedWithoutCompletedOmitsSizes(t *testing.T) {
+	bad := backup("bad", "db", config.PluginName, "failed", "2026-11-02T02:00:00Z", "0")
+	if err := unstructured.SetNestedField(bad.Object, "pg_dump failed", "status", "error"); err != nil {
+		t.Fatal(err)
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{backupsResource: "BackupList"},
+		bad,
+	)
+	server := New(nil, client)
+
+	response, err := server.SetStatusInCluster(context.Background(), &cnpgoperator.SetStatusInClusterRequest{
+		Cluster: []byte(`{"metadata":{"name":"db","namespace":"app"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status map[string]any
+	if err := json.Unmarshal(response.GetJsonStatus(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status["backup_id"] != "bad-id" {
+		t.Fatalf("backup_id %v, want bad-id", status["backup_id"])
+	}
+	if status["error_message"] != "pg_dump failed" {
+		t.Fatalf("error_message %v", status["error_message"])
+	}
+	for _, key := range []string{"last_backup_size", "last_successful_backup", "databases_backed_up", "objects"} {
+		if _, ok := status[key]; ok {
+			t.Fatalf("status[%q] = %v, want absent without a completed backup", key, status[key])
+		}
 	}
 }
 
