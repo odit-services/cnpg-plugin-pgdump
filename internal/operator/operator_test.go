@@ -3,6 +3,8 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"testing"
 
 	cnpgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
@@ -14,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 )
@@ -60,6 +63,84 @@ func backup(name, cluster, plugin, phase, stoppedAt, size string) *unstructured.
 			"pluginMetadata": map[string]any{"size": size, "databases": "app"},
 		},
 	}}
+}
+
+func TestSetStatusInClusterFindsNewestBeyondFirstPage(t *testing.T) {
+	// 210 older backups plus one newest: a single List page (Limit 200)
+	// must not hide the newest backup.
+	var objs []runtime.Object
+	for i := 0; i < 210; i++ {
+		objs = append(objs, backup(fmt.Sprintf("old-%03d", i), "db", config.PluginName, "completed", "2026-11-01T02:00:00Z", "1"))
+	}
+	objs = append(objs, backup("zzz-newest", "db", config.PluginName, "completed", "2026-11-02T02:00:00Z", "99"))
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{backupsResource: "BackupList"},
+		objs...,
+	)
+	// The fake dynamic client ignores Limit and returns everything at once,
+	// so enforce API-server-style pagination explicitly.
+	server := New(nil, pagedDynamic{Interface: client})
+
+	response, err := server.SetStatusInCluster(context.Background(), &cnpgoperator.SetStatusInClusterRequest{
+		Cluster: []byte(`{"metadata":{"name":"db","namespace":"app"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status map[string]any
+	if err := json.Unmarshal(response.GetJsonStatus(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status["backup_id"] != "zzz-newest-id" || status["last_backup_size"] != float64(99) {
+		t.Fatalf("status %v, want zzz-newest-id with size 99", status)
+	}
+}
+
+// pagedDynamic wraps a dynamic client and enforces Limit/Continue pagination
+// like the API server does.
+type pagedDynamic struct {
+	dynamic.Interface
+}
+
+func (p pagedDynamic) Resource(resource schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
+	return pagedNamespaceable{NamespaceableResourceInterface: p.Interface.Resource(resource)}
+}
+
+type pagedNamespaceable struct {
+	dynamic.NamespaceableResourceInterface
+}
+
+func (p pagedNamespaceable) Namespace(ns string) dynamic.ResourceInterface {
+	return pagedResource{ResourceInterface: p.NamespaceableResourceInterface.Namespace(ns)}
+}
+
+type pagedResource struct {
+	dynamic.ResourceInterface
+}
+
+func (p pagedResource) List(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+	full, err := p.ResourceInterface.List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	offset := 0
+	if opts.Continue != "" {
+		if parsed, err := strconv.Atoi(opts.Continue); err == nil && parsed >= 0 {
+			offset = parsed
+		}
+	}
+	if offset > len(full.Items) {
+		offset = len(full.Items)
+	}
+	end := len(full.Items)
+	if opts.Limit > 0 && offset+int(opts.Limit) < end {
+		end = offset + int(opts.Limit)
+	}
+	paged := &unstructured.UnstructuredList{Items: full.Items[offset:end]}
+	if end < len(full.Items) {
+		paged.SetContinue(strconv.Itoa(end))
+	}
+	return paged, nil
 }
 
 func TestValidateClusterRejectsInvalidSidecarResources(t *testing.T) {

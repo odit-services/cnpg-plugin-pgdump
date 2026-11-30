@@ -23,6 +23,10 @@ import (
 
 var backupsResource = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "backups"}
 
+// backupListLimit bounds a single Backup List call; listing follows Continue
+// tokens so clusters with more backups still report the latest one.
+const backupListLimit = 200
+
 type Server struct {
 	cnpgoperator.UnimplementedOperatorServer
 	kube          kubernetes.Interface
@@ -190,32 +194,39 @@ func deleteSecretAccess(ctx context.Context, kube kubernetes.Interface, cluster 
 }
 
 // lastBackup returns the result of the latest finished plugin Backup of the Cluster.
-// The list is bounded (Limit) and filtered client-side by spec.cluster.name;
-// Backup CRs carry no guaranteed cluster label, so no LabelSelector is used.
+// Backup CRs carry no guaranteed cluster label, so filtering stays client-side and
+// listing follows Continue tokens instead of trusting a single bounded page.
 func (s *Server) lastBackup(ctx context.Context, cluster cnpgv1.Cluster) (pgbackup.Result, error) {
 	if s.dynamicClient == nil {
 		return pgbackup.Result{}, nil
 	}
-	list, err := s.dynamicClient.Resource(backupsResource).Namespace(cluster.Namespace).
-		List(ctx, metav1.ListOptions{Limit: 200})
-	if err != nil {
-		return pgbackup.Result{}, err
-	}
-
 	var last *cnpgv1.Backup
-	for i := range list.Items {
-		var backup cnpgv1.Backup
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &backup); err != nil {
-			continue
+	continueToken := ""
+	for {
+		list, err := s.dynamicClient.Resource(backupsResource).Namespace(cluster.Namespace).
+			List(ctx, metav1.ListOptions{Limit: backupListLimit, Continue: continueToken})
+		if err != nil {
+			return pgbackup.Result{}, err
 		}
-		if backup.Spec.Cluster.Name != cluster.Name || backup.Spec.Method != cnpgv1.BackupMethodPlugin ||
-			backup.Spec.PluginConfiguration == nil || backup.Spec.PluginConfiguration.Name != config.PluginName ||
-			(backup.Status.Phase != cnpgv1.BackupPhaseCompleted && backup.Status.Phase != cnpgv1.BackupPhaseFailed) {
-			continue
+
+		for i := range list.Items {
+			var backup cnpgv1.Backup
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &backup); err != nil {
+				continue
+			}
+			if backup.Spec.Cluster.Name != cluster.Name || backup.Spec.Method != cnpgv1.BackupMethodPlugin ||
+				backup.Spec.PluginConfiguration == nil || backup.Spec.PluginConfiguration.Name != config.PluginName ||
+				(backup.Status.Phase != cnpgv1.BackupPhaseCompleted && backup.Status.Phase != cnpgv1.BackupPhaseFailed) {
+				continue
+			}
+			if last == nil || isNewer(backup, *last) {
+				last = &backup
+			}
 		}
-		if last == nil || isNewer(backup, *last) {
-			last = &backup
+		if list.GetContinue() == "" {
+			break
 		}
+		continueToken = list.GetContinue()
 	}
 	if last == nil {
 		return pgbackup.Result{}, nil
