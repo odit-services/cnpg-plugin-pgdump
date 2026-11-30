@@ -4,6 +4,9 @@
   "timezone": "Europe/Berlin",
   "schedule": ["before 8am on every weekday"],
   "labels": ["dependencies"],
+  "constraints": {
+    "go": "1.27"
+  },
   "postUpdateOptions": ["gomodTidy"],
   "packageRules": [
     {
@@ -27,6 +30,11 @@
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
       "automerge": true
+    },
+    {
+      "description": "Use chore (not fix) for all dependency bumps; overrides :semanticPrefixFixDepsChoreOthers from config:recommended",
+      "matchPackageNames": ["*"],
+      "semanticCommitType": "chore"
     }
   ],
   "separateMajorMinor": true,
