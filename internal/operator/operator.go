@@ -127,12 +127,18 @@ func (s *Server) SetStatusInCluster(
 		return &cnpgoperator.SetStatusInClusterResponse{}, nil
 	}
 	finished := pgbackup.ResultFromBackup(*last)
-	if finished.BackupID == "" {
+	// backup_id tracks the latest attempt (even failed) while sizes and
+	// last_successful_backup track the latest completed backup, so a
+	// failure never hides the last good backup. Failed attempts often
+	// carry no backupId (CNPG sets it on success), so report their error
+	// even then; skip only when there is nothing to report at all.
+	if finished.BackupID == "" && finished.ErrorMessage == "" && completed == nil {
 		return &cnpgoperator.SetStatusInClusterResponse{}, nil
 	}
 
-	status := map[string]any{
-		"backup_id": finished.BackupID,
+	status := map[string]any{}
+	if finished.BackupID != "" {
+		status["backup_id"] = finished.BackupID
 	}
 	if completed != nil {
 		successful := pgbackup.ResultFromBackup(*completed)
@@ -150,9 +156,11 @@ func (s *Server) SetStatusInCluster(
 		return nil, err
 	}
 	clusterKey := cluster.Namespace + "/" + cluster.Name
-	cacheKey := last.Name + "/"
+	cacheKey := "finished:" + last.Name + "/completed:"
 	if completed != nil {
 		cacheKey += completed.Name
+	} else {
+		cacheKey += "-"
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

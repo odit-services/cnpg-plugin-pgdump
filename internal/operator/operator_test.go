@@ -263,6 +263,41 @@ func TestSetStatusInClusterFailedWithoutCompletedOmitsSizes(t *testing.T) {
 	}
 }
 
+func TestSetStatusInClusterFailedWithoutBackupIDReportsError(t *testing.T) {
+	// Real sidecar failures carry no backupId (CNPG sets it on success):
+	// the error must still reach the Cluster status.
+	bad := backup("bad", "db", config.PluginName, "failed", "2026-11-02T02:00:00Z", "0")
+	unstructured.RemoveNestedField(bad.Object, "status", "backupId")
+	if err := unstructured.SetNestedField(bad.Object, "pg_dump failed", "status", "error"); err != nil {
+		t.Fatal(err)
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{backupsResource: "BackupList"},
+		bad,
+	)
+	server := New(nil, client)
+
+	response, err := server.SetStatusInCluster(context.Background(), &cnpgoperator.SetStatusInClusterRequest{
+		Cluster: []byte(`{"metadata":{"name":"db","namespace":"app"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.GetJsonStatus() == nil {
+		t.Fatal("want status update with the error, got none")
+	}
+	var status map[string]any
+	if err := json.Unmarshal(response.GetJsonStatus(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status["error_message"] != "pg_dump failed" {
+		t.Fatalf("error_message %v", status["error_message"])
+	}
+	if _, ok := status["backup_id"]; ok {
+		t.Fatalf("backup_id %v, want absent without backupId", status["backup_id"])
+	}
+}
+
 func TestSetStatusInClusterBreaksTimestampTiesByName(t *testing.T) {
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{backupsResource: "BackupList"},
