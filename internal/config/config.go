@@ -30,10 +30,12 @@ type Config struct {
 // SidecarResourceParameters maps the Cluster plugin parameters setting the sidecar requests and limits to the
 // environment variables of the plugin holding their defaults.
 var SidecarResourceParameters = map[string]string{
-	"sidecar_cpu_request":    "SIDECAR_CPU_REQUEST",
-	"sidecar_memory_request": "SIDECAR_MEMORY_REQUEST",
-	"sidecar_cpu_limit":      "SIDECAR_CPU_LIMIT",
-	"sidecar_memory_limit":   "SIDECAR_MEMORY_LIMIT",
+	"sidecar_cpu_request":       "SIDECAR_CPU_REQUEST",
+	"sidecar_memory_request":    "SIDECAR_MEMORY_REQUEST",
+	"sidecar_ephemeral_request": "SIDECAR_EPHEMERAL_REQUEST",
+	"sidecar_cpu_limit":         "SIDECAR_CPU_LIMIT",
+	"sidecar_memory_limit":      "SIDECAR_MEMORY_LIMIT",
+	"sidecar_ephemeral_limit":   "SIDECAR_EPHEMERAL_LIMIT",
 }
 
 type BackupConfig struct {

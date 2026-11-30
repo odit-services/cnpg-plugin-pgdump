@@ -172,3 +172,19 @@ func TestSidecarResourcesRejectsRequestAboveLimit(t *testing.T) {
 		t.Fatalf("cpu limit %v, want dropped", resources.Limits)
 	}
 }
+
+func TestSidecarResourcesEphemeral(t *testing.T) {
+	resources, err := SidecarResources(
+		map[string]string{"sidecar_ephemeral_request": "1Gi"},
+		map[string]string{"sidecar_ephemeral_limit": "5Gi"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resources.Requests.StorageEphemeral().String(); got != "1Gi" {
+		t.Fatalf("ephemeral request %s, want 1Gi", got)
+	}
+	if got := resources.Limits.StorageEphemeral().String(); got != "5Gi" {
+		t.Fatalf("ephemeral limit %s, want 5Gi", got)
+	}
+}

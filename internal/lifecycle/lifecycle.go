@@ -205,8 +205,10 @@ func SidecarResources(defaults, parameters map[string]string) (corev1.ResourceRe
 	}{
 		{"sidecar_cpu_request", &resources.Requests, corev1.ResourceCPU},
 		{"sidecar_memory_request", &resources.Requests, corev1.ResourceMemory},
+		{"sidecar_ephemeral_request", &resources.Requests, corev1.ResourceEphemeralStorage},
 		{"sidecar_cpu_limit", &resources.Limits, corev1.ResourceCPU},
 		{"sidecar_memory_limit", &resources.Limits, corev1.ResourceMemory},
+		{"sidecar_ephemeral_limit", &resources.Limits, corev1.ResourceEphemeralStorage},
 	} {
 		value := parameters[item.parameter]
 		if value == "" {
@@ -235,6 +237,7 @@ func SidecarResources(defaults, parameters map[string]string) (corev1.ResourceRe
 	}{
 		{corev1.ResourceCPU, "sidecar_cpu_request", "sidecar_cpu_limit"},
 		{corev1.ResourceMemory, "sidecar_memory_request", "sidecar_memory_limit"},
+		{corev1.ResourceEphemeralStorage, "sidecar_ephemeral_request", "sidecar_ephemeral_limit"},
 	} {
 		request, hasRequest := resources.Requests[pair.resource]
 		limit, hasLimit := resources.Limits[pair.resource]

@@ -349,9 +349,9 @@ Configuration can be set with flags or environment variables:
 - `PGDUMP_TIMEOUT`, default `12h`
 - `PGDUMP_WORKDIR`, default OS temp dir (`/work`, an `emptyDir`, in the sidecar)
 - `SIDECAR_IMAGE`, image of the backup sidecar injected in the PostgreSQL pods (no sidecar without it)
-- `SIDECAR_CPU_REQUEST`, `SIDECAR_MEMORY_REQUEST`, `SIDECAR_CPU_LIMIT`, `SIDECAR_MEMORY_LIMIT`, default requests and limits of the sidecar (none by default)
+- `SIDECAR_CPU_REQUEST`, `SIDECAR_MEMORY_REQUEST`, `SIDECAR_EPHEMERAL_REQUEST`, `SIDECAR_CPU_LIMIT`, `SIDECAR_MEMORY_LIMIT`, `SIDECAR_EPHEMERAL_LIMIT`, default requests and limits of the sidecar (none by default)
 
-A Cluster can override the sidecar requests and limits with the plugin parameters `sidecar_cpu_request`, `sidecar_memory_request`, `sidecar_cpu_limit` and `sidecar_memory_limit`, for example to keep the Guaranteed QoS class (requests equal to limits in every container):
+A Cluster can override the sidecar requests and limits with the plugin parameters `sidecar_cpu_request`, `sidecar_memory_request`, `sidecar_ephemeral_request`, `sidecar_cpu_limit`, `sidecar_memory_limit` and `sidecar_ephemeral_limit`, for example to keep the Guaranteed QoS class (requests equal to limits in every container):
 
 ```yaml
 spec:
@@ -363,6 +363,11 @@ spec:
         sidecar_memory_request: 256Mi
         sidecar_memory_limit: 256Mi
 ```
+
+Dumps are staged on the node-local `emptyDir` (`/work`) before upload, so a node needs roughly the
+largest database size as free local disk during the backup. Set `sidecar_ephemeral_request`/`limit`
+(or the `SIDECAR_EPHEMERAL_*` defaults) so scheduling accounts for it; without a limit a very large
+dump can fill the node disk and get the instance Pod evicted.
 
 S3 configuration belongs to the `ScheduledBackup`. The plugin does not read S3 settings from Deployment environment variables.
 
