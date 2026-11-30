@@ -1,0 +1,45 @@
+# Example: run cnpg-plugin-pgdump as a sidecar of the CNPG operator
+# via Unix socket to avoid the 30s remote-plugin timeout (see README,
+# "Large backups (>30s)"). This is a transitional workaround until the
+# backup runs via the instance manager (issue #17 / PR #18).
+#
+# Apply with kustomize on top of your CNPG operator installation, then:
+#   1. Remove (or relabel) the remote plugin Service
+#      `cnpg-plugin-pgdump.cnpg-system` (labels `cnpg.io/plugin`,
+#      `cnpg.io/pluginName`), otherwise the plugin controller prefers TCP
+#      (`forceRegistration: true`) and the 30s timeout is back.
+#   2. Restart the operator Deployment: plugin sockets are only
+#      discovered at operator start.
+#
+# Caveats: shares the operator Pod (CPU/mem, single backup worker
+# `MaxConcurrentReconciles: 1` still serializes backups), no mTLS on the
+# socket, sidecar inherits the operator ServiceAccount, vendor chart
+# upgrades may drop the patch.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cnpg-controller-manager
+  namespace: cnpg-system
+spec:
+  template:
+    spec:
+      volumes:
+        - name: plugins
+          emptyDir: {}
+        - name: pgdump-tmp
+          emptyDir: {}
+      containers:
+        - name: pgdump-plugin
+          image: ghcr.io/odit-services/cnpg-plugin-pgdump:main # pin a SemVer tag in production
+          args:
+            - plugin
+            - --listen-address=unix:///plugins
+          volumeMounts:
+            - name: plugins
+              mountPath: /plugins
+            - name: pgdump-tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
