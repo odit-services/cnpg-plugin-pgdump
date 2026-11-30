@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"testing"
 
+	cnpgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
 	cnpgoperator "github.com/cloudnative-pg/cnpg-i/pkg/operator"
 	"github.com/odit-services/cnpg-plugin-pgdump/internal/config"
+	"github.com/odit-services/cnpg-plugin-pgdump/internal/rbac"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 )
 
 func TestSetStatusInClusterUsesLatestFinishedBackup(t *testing.T) {
@@ -21,7 +26,7 @@ func TestSetStatusInClusterUsesLatestFinishedBackup(t *testing.T) {
 		backup("other-plugin", "db", "barman-cloud.cloudnative-pg.io", "completed", "2026-11-03T02:00:00Z", "7"),
 		backup("other-cluster", "db2", config.PluginName, "completed", "2026-11-03T02:00:00Z", "7"),
 	)
-	server := New(client)
+	server := New(nil, client)
 
 	response, err := server.SetStatusInCluster(context.Background(), &cnpgoperator.SetStatusInClusterRequest{
 		Cluster: []byte(`{"metadata":{"name":"db","namespace":"app"}}`),
@@ -58,7 +63,7 @@ func backup(name, cluster, plugin, phase, stoppedAt, size string) *unstructured.
 }
 
 func TestValidateClusterRejectsInvalidSidecarResources(t *testing.T) {
-	server := New(nil)
+	server := New(nil, nil)
 	definition := []byte(`{"spec":{"plugins":[{"name":"` + config.PluginName +
 		`","parameters":{"sidecar_memory_limit":"lots"}}]}}`)
 	result, err := server.ValidateClusterCreate(context.Background(),
@@ -68,5 +73,33 @@ func TestValidateClusterRejectsInvalidSidecarResources(t *testing.T) {
 	}
 	if len(result.GetValidationErrors()) != 1 || result.GetValidationErrors()[0].GetValue() != "lots" {
 		t.Fatalf("validation errors %v", result.GetValidationErrors())
+	}
+}
+
+func TestDeregisterDeletesSecretAccess(t *testing.T) {
+	ctx := context.Background()
+	kube := kubefake.NewSimpleClientset()
+	cluster := cnpgv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "app", UID: "uid-1"}}
+	if err := rbac.EnsureSecretAccess(ctx, kube, cluster, []string{"s3"}); err != nil {
+		t.Fatal(err)
+	}
+	definition, err := json.Marshal(cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := New(kube, nil)
+	for i := 0; i < 2; i++ { // second call: already deleted, still no error
+		if _, err := server.Deregister(ctx, &cnpgoperator.DeregisterRequest{Definition: definition}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := kube.RbacV1().Roles("app").Get(ctx, "db-pgdump-backup", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("role should be deleted, got %v", err)
+	}
+	if _, err := kube.RbacV1().RoleBindings("app").Get(
+		ctx, "db-pgdump-backup", metav1.GetOptions{},
+	); !apierrors.IsNotFound(err) {
+		t.Fatalf("binding should be deleted, got %v", err)
 	}
 }

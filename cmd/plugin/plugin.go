@@ -35,7 +35,7 @@ func New(version string) *cobra.Command {
 			return err
 		}
 
-		cnpgoperator.RegisterOperatorServer(server, pgoperator.New(dynamicClient))
+		cnpgoperator.RegisterOperatorServer(server, pgoperator.New(kube, dynamicClient))
 		cnpglifecycle.RegisterOperatorLifecycleServer(server, pglifecycle.New(appConfig))
 		cnpgreconciler.RegisterReconcilerHooksServer(server, pgreconciler.New(appConfig, kube, dynamicClient))
 		return nil

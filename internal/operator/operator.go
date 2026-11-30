@@ -12,23 +12,27 @@ import (
 	pgbackup "github.com/odit-services/cnpg-plugin-pgdump/internal/backup"
 	"github.com/odit-services/cnpg-plugin-pgdump/internal/config"
 	"github.com/odit-services/cnpg-plugin-pgdump/internal/lifecycle"
+	"github.com/odit-services/cnpg-plugin-pgdump/internal/rbac"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 )
 
 var backupsResource = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "backups"}
 
 type Server struct {
 	cnpgoperator.UnimplementedOperatorServer
+	kube          kubernetes.Interface
 	dynamicClient dynamic.Interface
 	mu            sync.Mutex
 	published     map[string]string
 }
 
-func New(dynamicClient dynamic.Interface) *Server {
-	return &Server{dynamicClient: dynamicClient, published: map[string]string{}}
+func New(kube kubernetes.Interface, dynamicClient dynamic.Interface) *Server {
+	return &Server{kube: kube, dynamicClient: dynamicClient, published: map[string]string{}}
 }
 
 func (s *Server) GetCapabilities(
@@ -133,17 +137,43 @@ func (s *Server) SetStatusInCluster(
 }
 
 func (s *Server) Deregister(
-	_ context.Context,
+	ctx context.Context,
 	request *cnpgoperator.DeregisterRequest,
 ) (*cnpgoperator.DeregisterResponse, error) {
 	var cluster cnpgv1.Cluster
-	if err := json.Unmarshal(request.GetDefinition(), &cluster); err == nil {
-		clusterKey := cluster.Namespace + "/" + cluster.Name
-		s.mu.Lock()
-		delete(s.published, clusterKey)
-		s.mu.Unlock()
+	if err := json.Unmarshal(request.GetDefinition(), &cluster); err != nil {
+		return &cnpgoperator.DeregisterResponse{}, nil
+	}
+	clusterKey := cluster.Namespace + "/" + cluster.Name
+	s.mu.Lock()
+	delete(s.published, clusterKey)
+	s.mu.Unlock()
+
+	// The per-Cluster Role/RoleBinding is only needed while the plugin is registered:
+	// remove it so the Pod service account keeps no stale secret access.
+	// Pre recreates both idempotently on the next Backup.
+	if s.kube != nil && cluster.Namespace != "" && cluster.Name != "" {
+		if err := deleteSecretAccess(ctx, s.kube, cluster); err != nil {
+			return nil, err
+		}
 	}
 	return &cnpgoperator.DeregisterResponse{}, nil
+}
+
+// deleteSecretAccess removes the Role and RoleBinding granting the Cluster pods
+// access to the backup secrets. Missing objects are not an error.
+func deleteSecretAccess(ctx context.Context, kube kubernetes.Interface, cluster cnpgv1.Cluster) error {
+	roles := kube.RbacV1().Roles(cluster.Namespace)
+	if err := roles.Delete(ctx, rbac.Name(cluster.Name), metav1.DeleteOptions{}); err != nil &&
+		!apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := kube.RbacV1().RoleBindings(cluster.Namespace).Delete(
+		ctx, rbac.Name(cluster.Name), metav1.DeleteOptions{},
+	); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 // lastBackup returns the result of the latest finished plugin Backup of the Cluster.
