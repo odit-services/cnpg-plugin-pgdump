@@ -7,10 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -22,9 +25,19 @@ type storedObject struct {
 	ckType   types.ChecksumType
 }
 
+type multipartState struct {
+	bucket   string
+	key      string
+	metadata map[string]string
+	parts    map[int32][]byte
+}
+
 type fakeS3 struct {
-	objects  map[string]storedObject
-	putAlgos []string
+	mu        sync.Mutex
+	objects   map[string]storedObject
+	putAlgos  []string
+	uploads   map[string]*multipartState
+	partCalls int
 	// hooks to simulate corruption
 	headSizeOverride *int64
 	headSHAOverride  *string
@@ -35,7 +48,7 @@ type fakeS3 struct {
 }
 
 func newFakeS3() *fakeS3 {
-	return &fakeS3{objects: map[string]storedObject{}}
+	return &fakeS3{objects: map[string]storedObject{}, uploads: map[string]*multipartState{}}
 }
 
 func (f *fakeS3) PutObject(
@@ -43,6 +56,8 @@ func (f *fakeS3) PutObject(
 	in *s3.PutObjectInput,
 	_ ...func(*s3.Options),
 ) (*s3.PutObjectOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.rejectCRC64 && in.ChecksumAlgorithm == types.ChecksumAlgorithmCrc64nvme {
 		return nil, fmt.Errorf(
 			"operation error S3: PutObject, StatusCode: 400, " +
@@ -73,6 +88,8 @@ func (f *fakeS3) HeadObject(
 	in *s3.HeadObjectInput,
 	_ ...func(*s3.Options),
 ) (*s3.HeadObjectOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	obj, ok := f.objects[aws.ToString(in.Key)]
 	if !ok {
 		return nil, fmt.Errorf("NoSuchKey")
@@ -111,6 +128,8 @@ func (f *fakeS3) GetObject(
 	in *s3.GetObjectInput,
 	_ ...func(*s3.Options),
 ) (*s3.GetObjectOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	obj, ok := f.objects[aws.ToString(in.Key)]
 	if !ok {
 		return nil, fmt.Errorf("NoSuchKey")
@@ -127,6 +146,8 @@ func (f *fakeS3) DeleteObject(
 	in *s3.DeleteObjectInput,
 	_ ...func(*s3.Options),
 ) (*s3.DeleteObjectOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	delete(f.objects, aws.ToString(in.Key))
 	return &s3.DeleteObjectOutput{}, nil
 }
@@ -136,6 +157,8 @@ func (f *fakeS3) ListObjectsV2(
 	in *s3.ListObjectsV2Input,
 	_ ...func(*s3.Options),
 ) (*s3.ListObjectsV2Output, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var contents []types.Object
 	for k, v := range f.objects {
 		if prefix := aws.ToString(in.Prefix); prefix != "" && !strings.HasPrefix(k, prefix) {
@@ -148,30 +171,103 @@ func (f *fakeS3) ListObjectsV2(
 }
 
 func (f *fakeS3) CreateMultipartUpload(
-	context.Context,
-	*s3.CreateMultipartUploadInput,
-	...func(*s3.Options),
+	_ context.Context,
+	in *s3.CreateMultipartUploadInput,
+	_ ...func(*s3.Options),
 ) (*s3.CreateMultipartUploadOutput, error) {
-	return nil, fmt.Errorf("multipart should not trigger for small test files")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.rejectCRC64 && in.ChecksumAlgorithm == types.ChecksumAlgorithmCrc64nvme {
+		return nil, fmt.Errorf(
+			"operation error S3: CreateMultipartUpload, StatusCode: 400, " +
+				"api error InvalidRequest: checksum CRC64NVME not supported",
+		)
+	}
+	id := fmt.Sprintf("upload-%d", len(f.uploads)+1)
+	meta := map[string]string{}
+	for k, v := range in.Metadata {
+		meta[k] = v
+	}
+	f.uploads[id] = &multipartState{
+		bucket:   aws.ToString(in.Bucket),
+		key:      aws.ToString(in.Key),
+		metadata: meta,
+		parts:    map[int32][]byte{},
+	}
+	return &s3.CreateMultipartUploadOutput{UploadId: aws.String(id)}, nil
 }
 
-func (f *fakeS3) UploadPart(context.Context, *s3.UploadPartInput, ...func(*s3.Options)) (*s3.UploadPartOutput, error) {
-	return nil, fmt.Errorf("multipart should not trigger for small test files")
+func (f *fakeS3) UploadPart(
+	_ context.Context,
+	in *s3.UploadPartInput,
+	_ ...func(*s3.Options),
+) (*s3.UploadPartOutput, error) {
+	body, err := io.ReadAll(in.Body)
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	up, ok := f.uploads[aws.ToString(in.UploadId)]
+	if !ok {
+		return nil, fmt.Errorf("NoSuchUpload")
+	}
+	if f.rejectCRC64 && in.ChecksumAlgorithm == types.ChecksumAlgorithmCrc64nvme {
+		return nil, fmt.Errorf(
+			"operation error S3: UploadPart, StatusCode: 400, " +
+				"api error InvalidRequest: checksum CRC64NVME not supported",
+		)
+	}
+	up.parts[aws.ToInt32(in.PartNumber)] = body
+	f.partCalls++
+	etag := fmt.Sprintf("etag-%d", aws.ToInt32(in.PartNumber))
+	return &s3.UploadPartOutput{
+		ETag:              aws.String(etag),
+		ChecksumCRC64NVME: aws.String("fake-mpu-part-crc"),
+	}, nil
 }
 
 func (f *fakeS3) CompleteMultipartUpload(
-	context.Context,
-	*s3.CompleteMultipartUploadInput,
-	...func(*s3.Options),
+	_ context.Context,
+	in *s3.CompleteMultipartUploadInput,
+	_ ...func(*s3.Options),
 ) (*s3.CompleteMultipartUploadOutput, error) {
-	return nil, fmt.Errorf("multipart should not trigger for small test files")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	up, ok := f.uploads[aws.ToString(in.UploadId)]
+	if !ok {
+		return nil, fmt.Errorf("NoSuchUpload")
+	}
+	nums := make([]int, 0, len(up.parts))
+	for n := range up.parts {
+		nums = append(nums, int(n))
+	}
+	sort.Ints(nums)
+	var body []byte
+	for _, n := range nums {
+		body = append(body, up.parts[int32(n)]...)
+	}
+	crc := aws.String("fake-mpu-crc64nvme")
+	f.objects[up.key] = storedObject{
+		body: body, metadata: up.metadata, crc64: crc, ckType: types.ChecksumTypeFullObject,
+	}
+	delete(f.uploads, aws.ToString(in.UploadId))
+	return &s3.CompleteMultipartUploadOutput{
+		Bucket:            aws.String(up.bucket),
+		Key:               aws.String(up.key),
+		ChecksumCRC64NVME: crc,
+		ChecksumType:      types.ChecksumTypeFullObject,
+	}, nil
 }
 
 func (f *fakeS3) AbortMultipartUpload(
-	context.Context,
-	*s3.AbortMultipartUploadInput,
-	...func(*s3.Options),
+	_ context.Context,
+	in *s3.AbortMultipartUploadInput,
+	_ ...func(*s3.Options),
 ) (*s3.AbortMultipartUploadOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.uploads, aws.ToString(in.UploadId))
 	return &s3.AbortMultipartUploadOutput{}, nil
 }
 
@@ -344,5 +440,43 @@ func TestIsChecksumUnsupportedError(t *testing.T) {
 		if isChecksumUnsupportedError(fmt.Errorf("%s", msg)) {
 			t.Fatalf("corruption must not fallback: %q", msg)
 		}
+	}
+}
+
+func TestUploadMultipartLargeFile(t *testing.T) {
+	fake := newFakeS3()
+	//nolint:staticcheck // manager supports CRC64NVME, transfermanager does not
+	u := NewS3UploaderWithClient("b", fake, func(u *manager.Uploader) {
+		u.PartSize = 5 * 1024 * 1024
+	})
+	const size = 6 * 1024 * 1024
+	path := filepath.Join(t.TempDir(), "big.dump")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("x"), size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := u.Upload(context.Background(), path, "big/app.dump")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != size {
+		t.Fatalf("size %d, want %d", got, size)
+	}
+	if fake.partCalls < 2 {
+		t.Fatalf("expected multipart with >=2 parts, got %d UploadPart calls", fake.partCalls)
+	}
+	stored, ok := fake.objects["big/app.dump"]
+	if !ok {
+		t.Fatal("multipart object missing")
+	}
+	if int64(len(stored.body)) != size {
+		t.Fatalf("stored size %d, want %d", len(stored.body), size)
+	}
+	wantSHA, _, _ := ComputeFileSHA256Hex(path)
+	if stored.metadata[SHA256MetadataKey] != wantSHA {
+		t.Fatalf("metadata sha mismatch")
+	}
+	if _, ok := fake.objects["big/app.dump.sha256"]; !ok {
+		t.Fatal("sidecar missing for multipart upload")
 	}
 }

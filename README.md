@@ -459,6 +459,8 @@ Every dump is checksummed on upload:
 - Uploads send a full-object `CRC64NVME` checksum (`ChecksumType:
   FULL_OBJECT`), so S3 rejects a corrupted transfer. Large dumps use
   multipart upload, where `CRC64NVME` stays a full-object checksum.
+  Dumps larger than the 5 GB single-PUT limit are split into parts
+  automatically (fixes #20).
 - After upload the plugin runs `HeadObject` with `ChecksumMode: ENABLED`
   and fails the backup when size, `sha256` metadata, sidecar, or CRC do not
   match. Corrupt uploads are deleted.
