@@ -24,7 +24,7 @@ rules:
   # lets the backup sidecar (service account of the Cluster pods) read the secrets of the backups
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["roles", "rolebindings"]
-    verbs: ["get", "create", "update"]
+    verbs: ["get", "create", "update", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

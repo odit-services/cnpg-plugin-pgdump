@@ -205,7 +205,7 @@ kubectl -n cnpg-system set env deployment/cnpg-plugin-pgdump SIDECAR_IMAGE=ghcr.
 
 `SIDECAR_IMAGE` is the image of the backup sidecar: use the same image as the plugin.
 
-Upgrade from a pre-sidecar release: update RBAC (`roles`/`rolebindings` get/create/update),
+Upgrade from a pre-sidecar release: update RBAC (`roles`/`rolebindings` get/create/update/delete),
 restart the plugin Deployment, then restart CNPG (plugin capabilities change from
 backup service to lifecycle service is picked up on operator start; CNPG >=1.28.4/>=1.29.2
 reloads plugins without restart) and roll the Clusters once so pods get the sidecar.
