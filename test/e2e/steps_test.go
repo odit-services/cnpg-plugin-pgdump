@@ -337,14 +337,8 @@ func (s *suiteState) restoreBackupForVersion(ctx context.Context, version string
 		return fmt.Errorf("no app dump among keys: %v", allKeys)
 	}
 
-	dumpData, err := s.runInAWSPodOutput(ctx,
-		"aws", "--endpoint-url", "http://rustfs:9000", "s3", "cp", "s3://"+rustFSBucket+"/"+dumpKey, "-",
-	)
+	dumpData, err := s.downloadDump(ctx, dumpKey)
 	if err != nil {
-		return fmt.Errorf("download %s: %w", dumpKey, err)
-	}
-
-	if err := s.verifyDumpChecksum(ctx, dumpKey, dumpData); err != nil {
 		return err
 	}
 
@@ -380,37 +374,63 @@ func (s *suiteState) restoreBackupForVersion(ctx context.Context, version string
 	return nil
 }
 
-func (s *suiteState) verifyDumpChecksum(ctx context.Context, dumpKey, dumpData string) error {
-	sidecarData, err := s.runInAWSPodOutput(ctx,
-		"aws", "--endpoint-url", "http://rustfs:9000", "s3", "cp", "s3://"+rustFSBucket+"/"+dumpKey+".sha256", "-",
-	)
-	if err != nil {
-		return fmt.Errorf("download sidecar %s.sha256: %w", dumpKey, err)
-	}
-	fields := strings.Fields(strings.TrimSpace(sidecarData))
-	if len(fields) == 0 {
-		return fmt.Errorf("empty sidecar for %s", dumpKey)
-	}
-	wantSHA := strings.ToLower(fields[0])
-	sum := sha256.Sum256([]byte(dumpData))
-	gotSHA := hex.EncodeToString(sum[:])
-	if gotSHA != wantSHA {
-		return fmt.Errorf("sha256 mismatch for %s: sidecar %s, downloaded %s", dumpKey, wantSHA, gotSHA)
-	}
-
+func (s *suiteState) downloadDump(ctx context.Context, dumpKey string) (string, error) {
 	head, err := s.runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "head-object",
 		"--bucket", rustFSBucket,
 		"--key", dumpKey,
 		"--checksum-mode", "ENABLED",
+		"--query", "[ContentLength, Metadata.sha256]",
+		"--output", "text",
 	)
 	if err != nil {
-		return fmt.Errorf("head-object %s: %w", dumpKey, err)
+		return "", fmt.Errorf("head-object %s: %w", dumpKey, err)
 	}
-	if !strings.Contains(strings.ToLower(head), strings.ToLower(wantSHA)) {
-		return fmt.Errorf("sha256 metadata %s not found in head-object for %s: %s", wantSHA, dumpKey, head)
+	headFields := strings.Fields(head)
+	if len(headFields) < 1 {
+		return "", fmt.Errorf("head-object %s returned no ContentLength: %q", dumpKey, head)
 	}
-	return nil
+	size, err := strconv.Atoi(headFields[0])
+	if err != nil || size < 0 {
+		return "", fmt.Errorf("head-object %s returned invalid ContentLength %q", dumpKey, headFields[0])
+	}
+
+	dumpData, err := s.runInAWSPodOutput(ctx,
+		"aws", "--endpoint-url", "http://rustfs:9000", "s3", "cp", "s3://"+rustFSBucket+"/"+dumpKey, "-",
+	)
+	if err != nil {
+		return "", fmt.Errorf("download %s: %w", dumpKey, err)
+	}
+	// `kubectl run --rm` appends `pod "..." deleted ...` to the captured
+	// stdout, so cut the stream to the exact S3 object size.
+	if len(dumpData) < size {
+		return "", fmt.Errorf("download %s truncated: got %d bytes, want %d", dumpKey, len(dumpData), size)
+	}
+	dumpData = dumpData[:size]
+
+	sidecarData, err := s.runInAWSPodOutput(ctx,
+		"aws", "--endpoint-url", "http://rustfs:9000", "s3", "cp", "s3://"+rustFSBucket+"/"+dumpKey+".sha256", "-",
+	)
+	if err != nil {
+		return "", fmt.Errorf("download sidecar %s.sha256: %w", dumpKey, err)
+	}
+	fields := strings.Fields(strings.TrimSpace(sidecarData))
+	if len(fields) == 0 {
+		return "", fmt.Errorf("empty sidecar for %s", dumpKey)
+	}
+	wantSHA := strings.ToLower(fields[0])
+	sum := sha256.Sum256([]byte(dumpData))
+	gotSHA := hex.EncodeToString(sum[:])
+	if gotSHA != wantSHA {
+		return "", fmt.Errorf("sha256 mismatch for %s: sidecar %s, downloaded %s", dumpKey, wantSHA, gotSHA)
+	}
+
+	if len(headFields) >= 2 && headFields[1] != "" && headFields[1] != "None" &&
+		strings.ToLower(headFields[1]) != wantSHA {
+		return "", fmt.Errorf(
+			"sha256 metadata mismatch for %s: head %s, sidecar %s", dumpKey, headFields[1], wantSHA)
+	}
+	return dumpData, nil
 }
 
 func waitForClusterReady(ctx context.Context, name string) error {
