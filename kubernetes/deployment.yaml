@@ -9,9 +9,6 @@ kind: ClusterRole
 metadata:
   name: cnpg-plugin-pgdump
 rules:
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list"]
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters", "backups"]
     verbs: ["get", "list"]

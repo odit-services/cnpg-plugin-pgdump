@@ -140,7 +140,7 @@ func TestSecretNames(t *testing.T) {
 		AccessKeyIDSecret:     config.SecretKeyRef{Name: "s3", Key: "access-key-id"},
 		SecretAccessKeySecret: config.SecretKeyRef{Name: "s3", Key: "secret-access-key"},
 	})
-	want := []string{"db-superuser", "s3", "s3"}
+	want := []string{"db-superuser", "s3"}
 	if len(got) != len(want) {
 		t.Fatalf("SecretNames = %v, want %v", got, want)
 	}

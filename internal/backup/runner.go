@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -109,7 +110,8 @@ func (r *Runner) Run(
 	return result, nil
 }
 
-// SecretNames returns the secrets a backup reads: the backup user secret and the S3 secrets.
+// SecretNames returns the deduplicated secrets a backup reads:
+// the backup user secret and the S3 secrets.
 func SecretNames(clusterName string, backupConfig config.BackupConfig) []string {
 	names := []string{BackupUserSecretName(clusterName, backupConfig.BackupUser)}
 	for _, ref := range []config.SecretKeyRef{
@@ -123,7 +125,8 @@ func SecretNames(clusterName string, backupConfig config.BackupConfig) []string 
 			names = append(names, ref.Name)
 		}
 	}
-	return names
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 func (r *Runner) resolveS3Secrets(
