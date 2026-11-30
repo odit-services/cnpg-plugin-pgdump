@@ -155,3 +155,20 @@ func TestLifecycleHookFailsClosedWithoutImage(t *testing.T) {
 		t.Fatal("expected error when SIDECAR_IMAGE is not set")
 	}
 }
+
+func TestSidecarResourcesRejectsRequestAboveLimit(t *testing.T) {
+	resources, err := SidecarResources(nil, map[string]string{
+		"sidecar_cpu_request": "2",
+		"sidecar_cpu_limit":   "1",
+	})
+	var parameterError *ParameterError
+	if !errors.As(err, &parameterError) || parameterError.Parameter != "sidecar_cpu_limit" {
+		t.Fatalf("error %v, want ParameterError for sidecar_cpu_limit", err)
+	}
+	if got := resources.Requests.Cpu().String(); got != "2" {
+		t.Fatalf("cpu request %s, want 2 (kept)", got)
+	}
+	if _, ok := resources.Limits[corev1.ResourceCPU]; ok {
+		t.Fatalf("cpu limit %v, want dropped", resources.Limits)
+	}
+}

@@ -186,6 +186,9 @@ type ParameterError struct {
 	Err       error
 }
 
+// errRequestExceedsLimit reports a request above its limit, which the API server would reject.
+var errRequestExceedsLimit = errors.New("request exceeds limit")
+
 func (e *ParameterError) Error() string {
 	return fmt.Sprintf("invalid %s %q: %v", e.Parameter, e.Value, e.Err)
 }
@@ -221,6 +224,36 @@ func SidecarResources(defaults, parameters map[string]string) (corev1.ResourceRe
 			*item.list = corev1.ResourceList{}
 		}
 		(*item.list)[item.name] = quantity
+	}
+
+	// A request above its limit would make the API server reject the Pod:
+	// report it and drop the limit so the Pod stays schedulable.
+	for _, pair := range []struct {
+		resource     corev1.ResourceName
+		requestParam string
+		limitParam   string
+	}{
+		{corev1.ResourceCPU, "sidecar_cpu_request", "sidecar_cpu_limit"},
+		{corev1.ResourceMemory, "sidecar_memory_request", "sidecar_memory_limit"},
+	} {
+		request, hasRequest := resources.Requests[pair.resource]
+		limit, hasLimit := resources.Limits[pair.resource]
+		if !hasRequest || !hasLimit || request.Cmp(limit) <= 0 {
+			continue
+		}
+		value := parameters[pair.limitParam]
+		if value == "" {
+			value = defaults[pair.limitParam]
+		}
+		errs = append(errs, &ParameterError{
+			Parameter: pair.limitParam,
+			Value:     value,
+			Err:       errRequestExceedsLimit,
+		})
+		delete(resources.Limits, pair.resource)
+	}
+	if len(resources.Limits) == 0 {
+		resources.Limits = nil
 	}
 	return resources, errors.Join(errs...)
 }
