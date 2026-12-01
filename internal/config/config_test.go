@@ -26,6 +26,9 @@ func TestParseBackupConfigDefaults(t *testing.T) {
 	if cfg.SkipInaccessible != DefaultSkipInaccessible {
 		t.Fatalf("skip inaccessible %v", cfg.SkipInaccessible)
 	}
+	if !cfg.VerifyLocalCRC {
+		t.Fatal("verify local crc disabled by default")
+	}
 }
 
 func TestParseBackupConfigBackupUserParameter(t *testing.T) {
