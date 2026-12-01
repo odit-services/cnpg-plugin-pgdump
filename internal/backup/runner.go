@@ -79,7 +79,7 @@ func (r *Runner) Run(
 	}
 
 	for _, database := range databases {
-		localPath, size, err := r.Executor.Dump(ctx, conn, database, id, r.AppConfig.WorkDir)
+		localPath, size, err := r.Executor.Dump(ctx, conn, database, id, r.AppConfig.WorkDir, backupConfig.Compression)
 		if err != nil {
 			return result, err
 		}

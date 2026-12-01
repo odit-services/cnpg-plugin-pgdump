@@ -428,6 +428,8 @@ The bucket can be set directly via `bucket` or read from a Kubernetes Secret via
 
 `skip_inaccessible_databases` controls database discovery when the backup user cannot connect to every database. It defaults to `false`, so the plugin attempts every non-template database that allows connections and fails clearly if `pg_dump` lacks permission. Set it to `"true"` to skip databases where the backup user lacks `CONNECT` privilege.
 
+`compression` is passed to `pg_dump --compress`. By default `pg_dump -Fc` compresses with gzip on a single core, the bottleneck of large backups. `"0"` disables compression (fastest, the dump is about the size of the database). PostgreSQL >= 16 also accepts a method such as `lz4` or `zstd:1`.
+
 `path` and `object_key_template` are configured per `ScheduledBackup`, so each CNPG cluster can use its own bucket or object layout. `path` is an optional prefix. `object_key_template` defaults to `{namespace}/{cluster}/{database}/{backup_id}.dump` and supports these placeholders:
 
 - `{namespace}`
