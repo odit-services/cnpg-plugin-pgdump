@@ -38,6 +38,16 @@ func TestParseBackupConfigBackupUserParameter(t *testing.T) {
 	}
 }
 
+func TestParseBackupConfigCompressionParameter(t *testing.T) {
+	cfg, err := ParseBackupConfig(map[string]string{"bucket": "team-backups", "compression": "zstd:1"}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Compression != "zstd:1" {
+		t.Fatalf("compression %q", cfg.Compression)
+	}
+}
+
 func TestParseBackupConfigSkipInaccessibleDatabasesParameter(t *testing.T) {
 	cfg, err := ParseBackupConfig(map[string]string{
 		"bucket": "team-backups", "skip_inaccessible_databases": "true",

@@ -55,6 +55,7 @@ type BackupConfig struct {
 	BucketSecret          SecretKeyRef
 	BackupUser            string
 	SkipInaccessible      bool
+	Compression           string
 }
 
 type SecretKeyRef struct {
@@ -124,6 +125,7 @@ func ParseBackupConfig(parameters map[string]string, defaults Config) (BackupCon
 		BucketSecret:          secretRef(parameters, "bucket_secret", "bucket"),
 		BackupUser:            withDefault(parameters["backup_user"], DefaultBackupUser),
 		SkipInaccessible:      skipInaccessible,
+		Compression:           parameters["compression"],
 	}
 
 	if cfg.TargetType != DefaultTargetType {
