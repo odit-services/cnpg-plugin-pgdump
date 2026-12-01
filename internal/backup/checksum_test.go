@@ -57,3 +57,17 @@ func TestSidecarRoundTrip(t *testing.T) {
 		t.Fatal("expected error for empty sidecar")
 	}
 }
+
+func TestComputeFileChecksumsCRC64NVME(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "check")
+	if err := os.WriteFile(path, []byte("123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, crc, _, err := ComputeFileChecksums(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if crc != "rosUhgp5mIg=" { // CRC-64/NVME check value 0xae8b14860a799888
+		t.Fatalf("crc64nvme %q", crc)
+	}
+}

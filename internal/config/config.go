@@ -15,6 +15,7 @@ const (
 	DefaultObjectKeyTemplate = "{namespace}/{cluster}/{database}/{backup_id}.dump"
 	DefaultBackupUser        = "app"
 	DefaultSkipInaccessible  = false
+	DefaultVerifyLocalCRC    = true
 )
 
 type Config struct {
@@ -55,6 +56,7 @@ type BackupConfig struct {
 	BucketSecret          SecretKeyRef
 	BackupUser            string
 	SkipInaccessible      bool
+	VerifyLocalCRC        bool
 }
 
 type SecretKeyRef struct {
@@ -108,6 +110,14 @@ func ParseBackupConfig(parameters map[string]string, defaults Config) (BackupCon
 		}
 		skipInaccessible = parsed
 	}
+	verifyLocalCRC := DefaultVerifyLocalCRC
+	if value := parameters["verify_local_crc"]; value != "" {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return BackupConfig{}, errInvalidParameter("verify_local_crc", value)
+		}
+		verifyLocalCRC = parsed
+	}
 
 	cfg := BackupConfig{
 		TargetType:            withDefault(parameters["target_type"], DefaultTargetType),
@@ -124,6 +134,7 @@ func ParseBackupConfig(parameters map[string]string, defaults Config) (BackupCon
 		BucketSecret:          secretRef(parameters, "bucket_secret", "bucket"),
 		BackupUser:            withDefault(parameters["backup_user"], DefaultBackupUser),
 		SkipInaccessible:      skipInaccessible,
+		VerifyLocalCRC:        verifyLocalCRC,
 	}
 
 	if cfg.TargetType != DefaultTargetType {

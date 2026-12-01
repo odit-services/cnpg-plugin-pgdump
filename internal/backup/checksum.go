@@ -2,8 +2,10 @@ package backup
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"hash/crc64"
 	"io"
 	"os"
 	"path"
@@ -37,21 +39,32 @@ func DumpKeyFromSidecar(key string) (dumpKey string, ok bool) {
 	return strings.TrimSuffix(key, SidecarSuffix), true
 }
 
+// crc64NVME is the CRC-64/NVME table of the S3 CRC64NVME checksum.
+var crc64NVME = crc64.MakeTable(0x9a6c9329ac4bc9b5)
+
 // ComputeFileSHA256Hex streams the file at localPath and returns its
 // hex-encoded SHA-256 and its size in bytes.
 func ComputeFileSHA256Hex(localPath string) (hexDigest string, size int64, err error) {
+	hexDigest, _, size, err = ComputeFileChecksums(localPath)
+	return hexDigest, size, err
+}
+
+// ComputeFileChecksums streams the file at localPath once and returns its
+// hex-encoded SHA-256, its base64-encoded CRC64NVME (as S3 reports it) and
+// its size in bytes.
+func ComputeFileChecksums(localPath string) (sha256Hex, crc64NVMEBase64 string, size int64, err error) {
 	file, err := os.Open(localPath)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	defer func() { _ = file.Close() }()
 
-	hash := sha256.New()
-	written, err := io.Copy(hash, file)
+	sha, crc := sha256.New(), crc64.New(crc64NVME)
+	written, err := io.Copy(io.MultiWriter(sha, crc), file)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
-	return hex.EncodeToString(hash.Sum(nil)), written, nil
+	return hex.EncodeToString(sha.Sum(nil)), base64.StdEncoding.EncodeToString(crc.Sum(nil)), written, nil
 }
 
 // HashReaderSHA256Hex streams r and returns its hex-encoded SHA-256 and the

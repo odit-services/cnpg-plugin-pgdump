@@ -480,3 +480,15 @@ func TestUploadMultipartLargeFile(t *testing.T) {
 		t.Fatal("sidecar missing for multipart upload")
 	}
 }
+
+func TestUploadFailsOnLocalCRCMismatch(t *testing.T) {
+	fake := newFakeS3() // stores "fake-crc64nvme" as CRC64NVME
+	u := NewS3UploaderWithClient("b", fake)
+	u.verifyLocalCRC = true
+	if _, err := u.Upload(context.Background(), writeTempFile(t, "dump-bytes"), "logical/app.dump"); err == nil {
+		t.Fatal("expected crc64nvme mismatch")
+	}
+	if _, ok := fake.objects["logical/app.dump"]; ok {
+		t.Fatal("mismatching upload not deleted")
+	}
+}
