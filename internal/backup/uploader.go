@@ -89,12 +89,13 @@ func NewS3Uploader(ctx context.Context, backupConfig config.BackupConfig) (*S3Up
 	})
 
 	uploader := NewS3UploaderWithClient(backupConfig.Bucket, client)
-	uploader.verifyLocalCRC = backupConfig.VerifyLocalCRC
+	uploader.verifyLocalCRC = backupConfig.VerifyLocalCRC // overrides the default true
 	return uploader, nil
 }
 
 // NewS3UploaderWithClient injects a custom S3 API implementation. Tests use it
-// to substitute an in-memory fake.
+// to substitute an in-memory fake. Local CRC64NVME verification is enabled, as
+// with config.DefaultVerifyLocalCRC.
 //
 //nolint:staticcheck // manager supports CRC64NVME
 func NewS3UploaderWithClient(
@@ -103,9 +104,10 @@ func NewS3UploaderWithClient(
 	optFns ...func(*manager.Uploader), //nolint:staticcheck // manager Uploader type
 ) *S3Uploader {
 	return &S3Uploader{
-		bucket: bucket,
-		client: client,
-		tm:     manager.NewUploader(client, optFns...), //nolint:staticcheck // manager supports CRC64NVME
+		bucket:         bucket,
+		client:         client,
+		tm:             manager.NewUploader(client, optFns...), //nolint:staticcheck // manager supports CRC64NVME
+		verifyLocalCRC: true,
 	}
 }
 
@@ -360,8 +362,17 @@ func (u *S3Uploader) verifyUploadedObject(
 			return fmt.Errorf("crc64nvme mismatch for s3://%s/%s", u.bucket, key)
 		}
 	}
-	if gotCRC := aws.ToString(head.ChecksumCRC64NVME); u.verifyLocalCRC && gotCRC != "" && gotCRC != wantCRC {
-		return fmt.Errorf("crc64nvme mismatch for s3://%s/%s: local %s, S3 %s", u.bucket, key, wantCRC, gotCRC)
+	if u.verifyLocalCRC {
+		gotCRC := aws.ToString(head.ChecksumCRC64NVME)
+		if gotCRC == "" {
+			// S3 stored no CRC64NVME to compare with the local one: verify the
+			// stored bytes by streaming them back instead of skipping the check.
+			if err := u.verifyContentByDownload(ctx, key, wantSHA256); err != nil {
+				return err
+			}
+		} else if gotCRC != wantCRC {
+			return fmt.Errorf("crc64nvme mismatch for s3://%s/%s: local %s, S3 %s", u.bucket, key, wantCRC, gotCRC)
+		}
 	}
 	if head.ChecksumCRC64NVME != nil && head.ChecksumType != "" && head.ChecksumType != types.ChecksumTypeFullObject {
 		return fmt.Errorf("unexpected checksum type %q for s3://%s/%s: want FULL_OBJECT", head.ChecksumType, u.bucket, key)

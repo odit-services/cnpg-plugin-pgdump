@@ -469,8 +469,9 @@ Every dump is checksummed on upload:
   match. Corrupt uploads are deleted.
 - The full-object `CRC64NVME` stored by S3 is compared with the one of the
   local dump (computed in the same read as the SHA-256): the stored bytes
-  are verified end to end without downloading them. Disable with
-  `verify_local_crc: "false"`.
+  are verified end to end without downloading them. When S3 returns no
+  `CRC64NVME`, the stored object is streamed back and its SHA-256 compared
+  instead. Disable with `verify_local_crc: "false"`.
 - Retention deletes expired dumps together with their `.sha256` sidecars.
 
 Verify manually:
