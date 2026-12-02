@@ -1053,12 +1053,15 @@ func scheduledBackupManifest(name, cluster string) string {
 	return scheduledBackupManifestWith(name, cluster, "logical", "")
 }
 
-// scheduledBackupManifestWith sets the backup path and, when not empty, the
-// compression parameter.
+// scheduledBackupManifestWith returns a ScheduledBackup storing its dumps under
+// backupPath. compression sets the compression plugin parameter; empty leaves
+// it unset, so pg_dump keeps its default.
 func scheduledBackupManifestWith(name, cluster, backupPath, compression string) string {
-	extra := ""
+	// Either a full "compression: ..." parameter line or an empty line, which
+	// YAML ignores.
+	compressionParameter := ""
 	if compression != "" {
-		extra = fmt.Sprintf("\n      compression: %q", compression)
+		compressionParameter = fmt.Sprintf("compression: %q", compression)
 	}
 	return fmt.Sprintf(`
 apiVersion: postgresql.cnpg.io/v1
@@ -1077,7 +1080,8 @@ spec:
       backup_user: postgres
       bucket_secret_name: backup-s3-credentials
       bucket_secret_key: bucket
-      path: %[4]s%[5]s
+      path: %[4]s
+      %[5]s
       object_key_template: "{namespace}/{cluster}/{database}/{backup_id}.dump"
       retention_days: "30"
       endpoint_url_secret_name: backup-s3-credentials
@@ -1090,7 +1094,7 @@ spec:
       secret_access_key_secret_key: secret-access-key
   cluster:
     name: %[3]s
-`, name, e2eNamespace, cluster, backupPath, extra)
+`, name, e2eNamespace, cluster, backupPath, compressionParameter)
 }
 
 func parseVersions(value string) []string {
