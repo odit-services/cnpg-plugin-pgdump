@@ -52,8 +52,8 @@ github.com/cloudnative-pg/cnpg-i v0.6.0 h1:LA//DLkFOLIjU0ASOpFkydZhGir9IAIDfgSsT
 github.com/cloudnative-pg/cnpg-i v0.6.0/go.mod h1:4kcpLAj+feMTnh0TVadXRASdVnEhBytNSm/BvktLgmI=
 github.com/cloudnative-pg/cnpg-i-machinery v0.4.2 h1:0reS9MtyLYINHXQ/MfxJ9jp39hhBf8e3Qdj+T5Nsq6I=
 github.com/cloudnative-pg/cnpg-i-machinery v0.4.2/go.mod h1:gvrKabgxXq0zGthXGucemDdsxakLEQDMxn43M4HLW30=
-github.com/cloudnative-pg/machinery v0.7.0 h1:jj7f+yHnj232Qs6MdO/SFLPsecB8DRi/t6hF7ZASXOk=
-github.com/cloudnative-pg/machinery v0.7.0/go.mod h1:Vg9aWuAY9uu2hbst7yJ2YjBO4Xurw31oIwU7qHo32bI=
+github.com/cloudnative-pg/machinery v0.7.1 h1:vEeUhoLVwl0Z7Sl+TItNFuL/zktSQC30Q1O2AEQ4TV4=
+github.com/cloudnative-pg/machinery v0.7.1/go.mod h1:4oKdrhmnPAh2UBAgy4nUDXtWGLD0uAp3xcJ8uEn8wIE=
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/cucumber/gherkin/go/v42 v42.0.0 h1:Ulh3E2awUUSSja+wonP/IOQ+ycmiZwZbgmzqk5H8JNI=
 github.com/cucumber/gherkin/go/v42 v42.0.0/go.mod h1:CsaumaO2dR9XvBc6ZyiGLMhWCKtTRDxgoxqJigSjSSg=
