@@ -39,12 +39,56 @@ func TestParseBackupConfigBackupUserParameter(t *testing.T) {
 }
 
 func TestParseBackupConfigCompressionParameter(t *testing.T) {
-	cfg, err := ParseBackupConfig(map[string]string{"bucket": "team-backups", "compression": "zstd:1"}, Config{})
+	for _, value := range []string{"", "0", "9", "none", "gzip", "gzip:9", "lz4", "lz4:3", "zstd", "zstd:1", "zstd:level=3,long"} {
+		cfg, err := ParseBackupConfig(map[string]string{"bucket": "team-backups", "compression": value}, Config{})
+		if err != nil {
+			t.Fatalf("compression %q: %v", value, err)
+		}
+		if cfg.Compression != value {
+			t.Fatalf("compression %q, want %q", cfg.Compression, value)
+		}
+	}
+}
+
+func TestParseBackupConfigCompressionDefaultsToUnset(t *testing.T) {
+	cfg, err := ParseBackupConfig(map[string]string{"bucket": "team-backups"}, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Compression != "zstd:1" {
-		t.Fatalf("compression %q", cfg.Compression)
+	if cfg.Compression != "" {
+		t.Fatalf("compression %q, want unset", cfg.Compression)
+	}
+}
+
+func TestParseBackupConfigRejectsInvalidCompression(t *testing.T) {
+	for _, value := range []string{"10", "-1", "zstd1", "ztsd:1", "brotli", "ZSTD", "gzip:", " 0", "lz4 "} {
+		if _, err := ParseBackupConfig(map[string]string{"bucket": "team-backups", "compression": value}, Config{}); err == nil {
+			t.Fatalf("compression %q accepted", value)
+		}
+	}
+}
+
+func TestCheckCompressionForMajor(t *testing.T) {
+	tests := []struct {
+		value, major string
+		ok           bool
+	}{
+		{"", "14", true},
+		{"0", "14", true},
+		{"9", "15", true},
+		{"zstd:1", "14", false},
+		{"lz4", "15", false},
+		{"gzip", "15", false},
+		{"none", "15", false},
+		{"zstd:1", "16", true},
+		{"lz4", "17", true},
+		{"none", "18", true},
+	}
+	for _, test := range tests {
+		err := CheckCompressionForMajor(test.value, test.major)
+		if (err == nil) != test.ok {
+			t.Fatalf("compression %q on PostgreSQL %s: err %v, want ok=%v", test.value, test.major, err, test.ok)
+		}
 	}
 }
 
