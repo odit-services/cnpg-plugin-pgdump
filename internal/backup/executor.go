@@ -130,7 +130,7 @@ func (e *PGDumpExecutor) Dump(
 		return "", 0, err
 	}
 
-	cmd := exec.CommandContext(ctx, binary, dumpArgs(conn, database, path, compression)...)
+	cmd := exec.CommandContext(ctx, binary, pgDumpArgs(conn, database, path, compression)...)
 	cmd.Env = append(os.Environ(), "PGPASSWORD="+conn.Password)
 
 	output, err := cmd.CombinedOutput()
@@ -147,7 +147,7 @@ func (e *PGDumpExecutor) Dump(
 	return path, stat.Size(), nil
 }
 
-func dumpArgs(conn Connection, database, path, compression string) []string {
+func pgDumpArgs(conn Connection, database, path, compression string) []string {
 	args := []string{
 		"-Fc",
 		"-h", conn.Host,
