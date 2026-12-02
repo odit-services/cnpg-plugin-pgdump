@@ -61,6 +61,26 @@ func TestParseBackupConfigValidatesSkipInaccessibleDatabasesParameter(t *testing
 	}
 }
 
+func TestParseBackupConfigVerifyLocalCRCParameter(t *testing.T) {
+	cfg, err := ParseBackupConfig(map[string]string{
+		"bucket": "team-backups", "verify_local_crc": "false",
+	}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.VerifyLocalCRC {
+		t.Fatal("expected local crc verification disabled")
+	}
+}
+
+func TestParseBackupConfigValidatesVerifyLocalCRCParameter(t *testing.T) {
+	if _, err := ParseBackupConfig(map[string]string{
+		"bucket": "team-backups", "verify_local_crc": "sometimes",
+	}, Config{}); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
 func TestParseBackupConfigRegionParameter(t *testing.T) {
 	cfg, err := ParseBackupConfig(map[string]string{"bucket": "team-backups", "region": "eu-central-1"}, Config{})
 	if err != nil {
