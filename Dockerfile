@@ -10,7 +10,6 @@ ARG TARGETARCH
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -ldflags "-s -w -X main.version=${VERSION}" -o /out/cnpg-plugin-pgdump .
 
-FROM mirror.gcr.io/library/postgres:14-alpine AS postgres14
 FROM mirror.gcr.io/library/postgres:15-alpine AS postgres15
 FROM mirror.gcr.io/library/postgres:16-alpine AS postgres16
 FROM mirror.gcr.io/library/postgres:17-alpine AS postgres17
@@ -25,12 +24,10 @@ RUN rm -f /usr/local/bin/gosu \
     && apk upgrade --no-cache
 
 COPY --from=builder /out/cnpg-plugin-pgdump /usr/local/bin/cnpg-plugin-pgdump
-COPY --from=postgres14 /usr/local/bin/pg_dump /usr/local/bin/pg_dump-14
 COPY --from=postgres15 /usr/local/bin/pg_dump /usr/local/bin/pg_dump-15
 COPY --from=postgres16 /usr/local/bin/pg_dump /usr/local/bin/pg_dump-16
 COPY --from=postgres17 /usr/local/bin/pg_dump /usr/local/bin/pg_dump-17
 RUN ln -s /usr/local/bin/pg_dump /usr/local/bin/pg_dump-18 \
-    && pg_dump-14 --version \
     && pg_dump-15 --version \
     && pg_dump-16 --version \
     && pg_dump-17 --version \

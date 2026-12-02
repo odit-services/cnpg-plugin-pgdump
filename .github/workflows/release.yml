@@ -82,7 +82,7 @@ jobs:
           fi
           cat >> dist/release-notes.md <<'EOF'
 
-          Bundled pg_dump versions: 14, 15, 16, 17, 18
+          Bundled pg_dump versions: 15, 16, 17, 18
           EOF
 
       - name: Create GitHub Release
