@@ -48,3 +48,19 @@ func TestBinaryForConnectionRejectsUnavailableMajor(t *testing.T) {
 func createExecutable(path string) error {
 	return os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755)
 }
+
+func TestDumpArgsWithoutCompression(t *testing.T) {
+	args := dumpArgs(Connection{Host: "db", Port: 5432, User: "app"}, "app", "/tmp/a.dump", "")
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "--compress") {
+			t.Fatalf("unexpected %s in %v", arg, args)
+		}
+	}
+}
+
+func TestDumpArgsWithCompression(t *testing.T) {
+	args := dumpArgs(Connection{Host: "db", Port: 5432, User: "app"}, "app", "/tmp/a.dump", "zstd:1")
+	if got := args[len(args)-1]; got != "--compress=zstd:1" {
+		t.Fatalf("last arg %q in %v", got, args)
+	}
+}

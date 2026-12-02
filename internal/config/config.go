@@ -139,6 +139,9 @@ func ParseBackupConfig(parameters map[string]string, defaults Config) (BackupCon
 		Compression:           parameters["compression"],
 	}
 
+	if err := ValidateCompression(cfg.Compression); err != nil {
+		return BackupConfig{}, err
+	}
 	if cfg.TargetType != DefaultTargetType {
 		return BackupConfig{}, errInvalidParameter("target_type", cfg.TargetType)
 	}

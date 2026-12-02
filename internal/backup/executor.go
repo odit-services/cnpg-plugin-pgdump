@@ -130,18 +130,7 @@ func (e *PGDumpExecutor) Dump(
 		return "", 0, err
 	}
 
-	args := []string{
-		"-Fc",
-		"-h", conn.Host,
-		"-p", fmt.Sprintf("%d", conn.Port),
-		"-U", conn.User,
-		"-d", database,
-		"-f", path,
-	}
-	if compression != "" {
-		args = append(args, "--compress="+compression)
-	}
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := exec.CommandContext(ctx, binary, dumpArgs(conn, database, path, compression)...)
 	cmd.Env = append(os.Environ(), "PGPASSWORD="+conn.Password)
 
 	output, err := cmd.CombinedOutput()
@@ -156,6 +145,21 @@ func (e *PGDumpExecutor) Dump(
 	}
 
 	return path, stat.Size(), nil
+}
+
+func dumpArgs(conn Connection, database, path, compression string) []string {
+	args := []string{
+		"-Fc",
+		"-h", conn.Host,
+		"-p", fmt.Sprintf("%d", conn.Port),
+		"-U", conn.User,
+		"-d", database,
+		"-f", path,
+	}
+	if compression != "" {
+		args = append(args, "--compress="+compression)
+	}
+	return args
 }
 
 func (e *PGDumpExecutor) binaryForConnection(ctx context.Context, conn Connection) (string, error) {

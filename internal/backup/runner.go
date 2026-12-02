@@ -59,6 +59,9 @@ func (r *Runner) Run(
 	if err != nil {
 		return result, err
 	}
+	if err := config.CheckCompressionForMajor(backupConfig.Compression, conn.Major); err != nil {
+		return result, err
+	}
 
 	databases, err := r.Executor.ListDatabases(ctx, conn, backupConfig.SkipInaccessible)
 	if err != nil {
