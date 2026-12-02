@@ -39,7 +39,9 @@ func TestParseBackupConfigBackupUserParameter(t *testing.T) {
 }
 
 func TestParseBackupConfigCompressionParameter(t *testing.T) {
-	for _, value := range []string{"", "0", "9", "none", "gzip", "gzip:9", "lz4", "lz4:3", "zstd", "zstd:1", "zstd:level=3,long"} {
+	for _, value := range []string{
+		"", "0", "9", "none", "gzip", "gzip:9", "lz4", "lz4:3", "zstd", "zstd:1", "zstd:level=3,long",
+	} {
 		cfg, err := ParseBackupConfig(map[string]string{"bucket": "team-backups", "compression": value}, Config{})
 		if err != nil {
 			t.Fatalf("compression %q: %v", value, err)
@@ -62,7 +64,8 @@ func TestParseBackupConfigCompressionDefaultsToUnset(t *testing.T) {
 
 func TestParseBackupConfigRejectsInvalidCompression(t *testing.T) {
 	for _, value := range []string{"10", "-1", "zstd1", "ztsd:1", "brotli", "ZSTD", "gzip:", " 0", "lz4 "} {
-		if _, err := ParseBackupConfig(map[string]string{"bucket": "team-backups", "compression": value}, Config{}); err == nil {
+		params := map[string]string{"bucket": "team-backups", "compression": value}
+		if _, err := ParseBackupConfig(params, Config{}); err == nil {
 			t.Fatalf("compression %q accepted", value)
 		}
 	}
