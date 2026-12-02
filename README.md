@@ -12,7 +12,6 @@ The image bundles `pg_dump` from these PostgreSQL major versions:
 
 | Version | pg_dump binary |
 |---------|----------------|
-| 14      | `pg_dump-14`   |
 | 15      | `pg_dump-15`   |
 | 16      | `pg_dump-16`   |
 | 17      | `pg_dump-17`   |
@@ -294,19 +293,19 @@ task e2e POSTGRES_VERSIONS=16
 Run for multiple versions:
 
 ```sh
-make e2e POSTGRES_VERSIONS=14,15,16,17,18
+make e2e POSTGRES_VERSIONS=15,16,17,18
 ```
 
 Run multiple versions concurrently:
 
 ```sh
-make e2e POSTGRES_VERSIONS=14,15,16 E2E_PARALLELISM=3
+make e2e POSTGRES_VERSIONS=15,16,17 E2E_PARALLELISM=3
 ```
 
 Equivalent direct command:
 
 ```sh
-go test -tags=e2e ./test/e2e -count=1 -timeout=45m -postgres-versions="14,15,16,17,18" -parallelism=2
+go test -tags=e2e ./test/e2e -count=1 -timeout=45m -postgres-versions="15,16,17,18" -parallelism=2
 ```
 
 ## Runtime
