@@ -3,7 +3,9 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"hash/crc64"
 	"io"
 	"os"
 	"path/filepath"
@@ -45,10 +47,34 @@ type fakeS3 struct {
 	omitSHA          bool
 	wrongChecksum    bool
 	rejectCRC64      bool
+	// storedCRCOverride makes S3 store (and report on upload and Head) this
+	// CRC64NVME instead of the one of the uploaded bytes.
+	storedCRCOverride *string
+	// tamperGet corrupts the bytes GetObject returns for dump (non-sidecar) keys.
+	tamperGet bool
+	getCalls  map[string]int
+}
+
+// crc64NVMEOf returns the base64 CRC64NVME of b, as S3 reports it.
+func crc64NVMEOf(b []byte) string {
+	h := crc64.New(crc64NVME)
+	_, _ = h.Write(b)
+	return base64.StdEncoding.EncodeToString(h.Sum(nil))
+}
+
+func (f *fakeS3) storedCRC(body []byte) *string {
+	if f.storedCRCOverride != nil {
+		return aws.String(*f.storedCRCOverride)
+	}
+	return aws.String(crc64NVMEOf(body))
 }
 
 func newFakeS3() *fakeS3 {
-	return &fakeS3{objects: map[string]storedObject{}, uploads: map[string]*multipartState{}}
+	return &fakeS3{
+		objects:  map[string]storedObject{},
+		uploads:  map[string]*multipartState{},
+		getCalls: map[string]int{},
+	}
 }
 
 func (f *fakeS3) PutObject(
@@ -69,7 +95,7 @@ func (f *fakeS3) PutObject(
 		return nil, err
 	}
 	f.putAlgos = append(f.putAlgos, string(in.ChecksumAlgorithm))
-	crc := aws.String("fake-crc64nvme")
+	crc := f.storedCRC(body)
 	if f.omitChecksum {
 		crc = nil
 	}
@@ -134,8 +160,13 @@ func (f *fakeS3) GetObject(
 	if !ok {
 		return nil, fmt.Errorf("NoSuchKey")
 	}
+	f.getCalls[aws.ToString(in.Key)]++
+	body := obj.body
+	if f.tamperGet && !strings.HasSuffix(aws.ToString(in.Key), SidecarSuffix) {
+		body = append(append([]byte{}, body...), 'X')
+	}
 	return &s3.GetObjectOutput{
-		Body:          io.NopCloser(bytes.NewReader(obj.body)),
+		Body:          io.NopCloser(bytes.NewReader(body)),
 		ContentLength: aws.Int64(int64(len(obj.body))),
 		Metadata:      obj.metadata,
 	}, nil
@@ -247,7 +278,7 @@ func (f *fakeS3) CompleteMultipartUpload(
 	for _, n := range nums {
 		body = append(body, up.parts[int32(n)]...)
 	}
-	crc := aws.String("fake-mpu-crc64nvme")
+	crc := f.storedCRC(body)
 	f.objects[up.key] = storedObject{
 		body: body, metadata: up.metadata, crc64: crc, ckType: types.ChecksumTypeFullObject,
 	}
@@ -478,5 +509,80 @@ func TestUploadMultipartLargeFile(t *testing.T) {
 	}
 	if _, ok := fake.objects["big/app.dump.sha256"]; !ok {
 		t.Fatal("sidecar missing for multipart upload")
+	}
+}
+
+func TestUploadFailsOnLocalCRCMismatch(t *testing.T) {
+	fake := newFakeS3()
+	// S3 reports the same CRC on upload and Head, but not the local one.
+	fake.storedCRCOverride = aws.String(crc64NVMEOf([]byte("other-bytes")))
+	u := NewS3UploaderWithClient("b", fake)
+
+	_, err := u.Upload(context.Background(), writeTempFile(t, "dump-bytes"), "logical/app.dump")
+	if err == nil || !strings.Contains(err.Error(), "crc64nvme mismatch") || !strings.Contains(err.Error(), "local") {
+		t.Fatalf("expected local crc64nvme mismatch, got %v", err)
+	}
+	if _, ok := fake.objects["logical/app.dump"]; ok {
+		t.Fatal("mismatching main object not deleted")
+	}
+	if _, ok := fake.objects["logical/app.dump.sha256"]; ok {
+		t.Fatal("mismatching sidecar not deleted")
+	}
+}
+
+func TestUploadVerifiesLocalCRC(t *testing.T) {
+	fake := newFakeS3()
+	u := NewS3UploaderWithClient("b", fake)
+	if !u.verifyLocalCRC {
+		t.Fatal("local crc verification disabled by default")
+	}
+	if _, err := u.Upload(context.Background(), writeTempFile(t, "dump-bytes"), "logical/app.dump"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := aws.ToString(fake.objects["logical/app.dump"].crc64), crc64NVMEOf([]byte("dump-bytes")); got != want {
+		t.Fatalf("stored crc64nvme %q, want %q", got, want)
+	}
+	if fake.getCalls["logical/app.dump"] != 0 {
+		t.Fatal("dump downloaded although S3 reported its crc64nvme")
+	}
+}
+
+func TestUploadSkipsLocalCRCWhenDisabled(t *testing.T) {
+	fake := newFakeS3()
+	fake.storedCRCOverride = aws.String(crc64NVMEOf([]byte("other-bytes")))
+	u := NewS3UploaderWithClient("b", fake)
+	u.verifyLocalCRC = false
+	if _, err := u.Upload(context.Background(), writeTempFile(t, "dump-bytes"), "logical/app.dump"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUploadDownloadsWhenS3OmitsCRC(t *testing.T) {
+	fake := newFakeS3()
+	fake.omitChecksum = true // neither the upload response nor Head carry a CRC
+	u := NewS3UploaderWithClient("b", fake)
+	if _, err := u.Upload(context.Background(), writeTempFile(t, "dump-bytes"), "logical/app.dump"); err != nil {
+		t.Fatal(err)
+	}
+	if fake.getCalls["logical/app.dump"] != 1 {
+		t.Fatalf("dump downloaded %d times, want 1", fake.getCalls["logical/app.dump"])
+	}
+}
+
+func TestUploadFailsWhenS3OmitsCRCAndBytesDiffer(t *testing.T) {
+	fake := newFakeS3()
+	fake.omitChecksum = true
+	fake.tamperGet = true
+	u := NewS3UploaderWithClient("b", fake)
+
+	_, err := u.Upload(context.Background(), writeTempFile(t, "dump-bytes"), "logical/app.dump")
+	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch after upload") {
+		t.Fatalf("expected sha256 mismatch after upload, got %v", err)
+	}
+	if _, ok := fake.objects["logical/app.dump"]; ok {
+		t.Fatal("corrupt main object not deleted")
+	}
+	if _, ok := fake.objects["logical/app.dump.sha256"]; ok {
+		t.Fatal("corrupt sidecar not deleted")
 	}
 }

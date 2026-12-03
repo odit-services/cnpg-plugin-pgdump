@@ -469,6 +469,11 @@ Every dump is checksummed on upload:
 - After upload the plugin runs `HeadObject` with `ChecksumMode: ENABLED`
   and fails the backup when size, `sha256` metadata, sidecar, or CRC do not
   match. Corrupt uploads are deleted.
+- The full-object `CRC64NVME` stored by S3 is compared with the one of the
+  local dump (computed in the same read as the SHA-256): the stored bytes
+  are verified end to end without downloading them. When S3 returns no
+  `CRC64NVME`, the stored object is streamed back and its SHA-256 compared
+  instead. Disable with `verify_local_crc: "false"`.
 - Retention deletes expired dumps together with their `.sha256` sidecars.
 
 Verify manually:
@@ -496,10 +501,9 @@ aws s3api head-object --bucket team-backups --key logical/ns/cluster/app/backup.
 - Real corruption (`BadDigest`, `ChecksumMismatch`) never falls back —
   the backup fails as intended.
 
-Known quirks: RustFS #2282 returns differing `CRC64NVME` for single- vs
-multipart uploads of identical bytes; the plugin compares S3-to-S3
-(`UploadOutput` vs `HeadObject`), so backups still succeed, with SHA-256
-as end-to-end guarantee.
+Known quirks: RustFS #2282 returned differing `CRC64NVME` for single- vs
+multipart uploads of identical bytes (current RustFS returns the local
+value for both); on an affected version set `verify_local_crc: "false"`.
 
 ## Notes
 

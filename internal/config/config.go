@@ -15,6 +15,7 @@ const (
 	DefaultObjectKeyTemplate = "{namespace}/{cluster}/{database}/{backup_id}.dump"
 	DefaultBackupUser        = "app"
 	DefaultSkipInaccessible  = false
+	DefaultVerifyLocalCRC    = true
 )
 
 type Config struct {
@@ -56,6 +57,7 @@ type BackupConfig struct {
 	BackupUser            string
 	SkipInaccessible      bool
 	Compression           string
+	VerifyLocalCRC        bool
 }
 
 type SecretKeyRef struct {
@@ -109,6 +111,14 @@ func ParseBackupConfig(parameters map[string]string, defaults Config) (BackupCon
 		}
 		skipInaccessible = parsed
 	}
+	verifyLocalCRC := DefaultVerifyLocalCRC
+	if value := parameters["verify_local_crc"]; value != "" {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return BackupConfig{}, errInvalidParameter("verify_local_crc", value)
+		}
+		verifyLocalCRC = parsed
+	}
 
 	cfg := BackupConfig{
 		TargetType:            withDefault(parameters["target_type"], DefaultTargetType),
@@ -126,6 +136,7 @@ func ParseBackupConfig(parameters map[string]string, defaults Config) (BackupCon
 		BackupUser:            withDefault(parameters["backup_user"], DefaultBackupUser),
 		SkipInaccessible:      skipInaccessible,
 		Compression:           parameters["compression"],
+		VerifyLocalCRC:        verifyLocalCRC,
 	}
 
 	if err := ValidateCompression(cfg.Compression); err != nil {

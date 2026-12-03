@@ -26,6 +26,9 @@ func TestParseBackupConfigDefaults(t *testing.T) {
 	if cfg.SkipInaccessible != DefaultSkipInaccessible {
 		t.Fatalf("skip inaccessible %v", cfg.SkipInaccessible)
 	}
+	if !cfg.VerifyLocalCRC {
+		t.Fatal("verify local crc disabled by default")
+	}
 }
 
 func TestParseBackupConfigBackupUserParameter(t *testing.T) {
@@ -110,6 +113,26 @@ func TestParseBackupConfigSkipInaccessibleDatabasesParameter(t *testing.T) {
 func TestParseBackupConfigValidatesSkipInaccessibleDatabasesParameter(t *testing.T) {
 	if _, err := ParseBackupConfig(map[string]string{
 		"bucket": "team-backups", "skip_inaccessible_databases": "sometimes",
+	}, Config{}); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestParseBackupConfigVerifyLocalCRCParameter(t *testing.T) {
+	cfg, err := ParseBackupConfig(map[string]string{
+		"bucket": "team-backups", "verify_local_crc": "false",
+	}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.VerifyLocalCRC {
+		t.Fatal("expected local crc verification disabled")
+	}
+}
+
+func TestParseBackupConfigValidatesVerifyLocalCRCParameter(t *testing.T) {
+	if _, err := ParseBackupConfig(map[string]string{
+		"bucket": "team-backups", "verify_local_crc": "sometimes",
 	}, Config{}); err == nil {
 		t.Fatal("expected error")
 	}

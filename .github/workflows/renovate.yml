@@ -29,5 +29,9 @@ jobs:
         uses: renovatebot/github-action@v48.0.1
         with:
           token: ${{ steps.app-token.outputs.token }}
+          # Full image (not slim default): includes the Go toolchain so
+          # gomodTidy artifact updates (go mod tidy) actually run instead
+          # of failing with missing go.sum entries (see PRs #35, #36).
+          renovate-version: full
         env:
           RENOVATE_REPOSITORIES: ${{ github.repository }}

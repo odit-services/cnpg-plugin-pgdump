@@ -60,6 +60,8 @@ type S3Uploader struct {
 	bucket string
 	client s3API
 	tm     *manager.Uploader //nolint:staticcheck // manager supports CRC64NVME
+	// verifyLocalCRC compares the CRC64NVME S3 stored with the one of the local file.
+	verifyLocalCRC bool
 }
 
 func NewS3Uploader(ctx context.Context, backupConfig config.BackupConfig) (*S3Uploader, error) {
@@ -86,11 +88,14 @@ func NewS3Uploader(ctx context.Context, backupConfig config.BackupConfig) (*S3Up
 		}
 	})
 
-	return NewS3UploaderWithClient(backupConfig.Bucket, client), nil
+	uploader := NewS3UploaderWithClient(backupConfig.Bucket, client)
+	uploader.verifyLocalCRC = backupConfig.VerifyLocalCRC // overrides the default true
+	return uploader, nil
 }
 
 // NewS3UploaderWithClient injects a custom S3 API implementation. Tests use it
-// to substitute an in-memory fake.
+// to substitute an in-memory fake. Local CRC64NVME verification is enabled, as
+// with config.DefaultVerifyLocalCRC.
 //
 //nolint:staticcheck // manager supports CRC64NVME
 func NewS3UploaderWithClient(
@@ -99,9 +104,10 @@ func NewS3UploaderWithClient(
 	optFns ...func(*manager.Uploader), //nolint:staticcheck // manager Uploader type
 ) *S3Uploader {
 	return &S3Uploader{
-		bucket: bucket,
-		client: client,
-		tm:     manager.NewUploader(client, optFns...), //nolint:staticcheck // manager supports CRC64NVME
+		bucket:         bucket,
+		client:         client,
+		tm:             manager.NewUploader(client, optFns...), //nolint:staticcheck // manager supports CRC64NVME
+		verifyLocalCRC: true,
 	}
 }
 
@@ -119,7 +125,7 @@ func NewS3UploaderWithClient(
 func (u *S3Uploader) Upload(ctx context.Context, localPath, key string) (int64, error) {
 	key = cleanKey(key)
 
-	shaHex, size, err := ComputeFileSHA256Hex(localPath)
+	shaHex, crcBase64, size, err := ComputeFileChecksums(localPath)
 	if err != nil {
 		return 0, err
 	}
@@ -142,7 +148,7 @@ func (u *S3Uploader) Upload(ctx context.Context, localPath, key string) (int64, 
 		return 0, err
 	}
 
-	if err := u.verifyUploadedObject(ctx, key, sidecar, shaHex, size, uploadOut); err != nil {
+	if err := u.verifyUploadedObject(ctx, key, sidecar, shaHex, crcBase64, size, uploadOut); err != nil {
 		_ = u.deleteQuietly(ctx, key)
 		_ = u.deleteQuietly(ctx, sidecar)
 		return 0, err
@@ -319,7 +325,7 @@ func isChecksumUnsupportedError(err error) bool {
 }
 
 func (u *S3Uploader) verifyUploadedObject(
-	ctx context.Context, key, sidecar, wantSHA256 string, wantSize int64, uploadOut *manager.UploadOutput,
+	ctx context.Context, key, sidecar, wantSHA256, wantCRC string, wantSize int64, uploadOut *manager.UploadOutput,
 ) error {
 	head, err := u.client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket:       aws.String(u.bucket),
@@ -354,6 +360,18 @@ func (u *S3Uploader) verifyUploadedObject(
 		}
 		if aws.ToString(head.ChecksumCRC64NVME) != aws.ToString(uploadOut.ChecksumCRC64NVME) {
 			return fmt.Errorf("crc64nvme mismatch for s3://%s/%s", u.bucket, key)
+		}
+	}
+	if u.verifyLocalCRC {
+		gotCRC := aws.ToString(head.ChecksumCRC64NVME)
+		if gotCRC == "" {
+			// S3 stored no CRC64NVME to compare with the local one: verify the
+			// stored bytes by streaming them back instead of skipping the check.
+			if err := u.verifyContentByDownload(ctx, key, wantSHA256); err != nil {
+				return err
+			}
+		} else if gotCRC != wantCRC {
+			return fmt.Errorf("crc64nvme mismatch for s3://%s/%s: local %s, S3 %s", u.bucket, key, wantCRC, gotCRC)
 		}
 	}
 	if head.ChecksumCRC64NVME != nil && head.ChecksumType != "" && head.ChecksumType != types.ChecksumTypeFullObject {
