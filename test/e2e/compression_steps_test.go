@@ -15,10 +15,15 @@ import (
 	cnpgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
 )
 
-const compressedBackupPath = "compressed"
+const (
+	compressedBackupPath = "compressed"
+	// invalidCompressionBackupPath keeps the failing backups away from the dumps
+	// the success scenario verifies, as cleanup deletes the whole S3 prefix.
+	invalidCompressionBackupPath = "compressed-bad"
+)
 
 // compressionForVersion returns the compression exercised on a PostgreSQL
-// major: a method on 16+, a gzip level on 14 and 15, which only accept a level.
+// major: a method on 16+, a gzip level on 15, which only accepts a level.
 func compressionForVersion(version string) (compression, header string) {
 	if major, err := strconv.Atoi(version); err == nil && major >= 16 {
 		return "zstd:1", "Compression: zstd"
@@ -172,16 +177,18 @@ func (s *suiteState) expectCompressionFailure(ctx context.Context, version, comp
 		return err
 	}
 	scheduledBackupName := "bad-compression-" + cluster
-	prefix := fmt.Sprintf("%s/%s/%s/", compressedBackupPath, e2eNamespace, cluster)
+	prefix := fmt.Sprintf("%s/%s/%s/", invalidCompressionBackupPath, e2eNamespace, cluster)
 	if err := s.cleanBackupArtifacts(ctx, cluster, scheduledBackupName, prefix); err != nil {
 		return fmt.Errorf("PostgreSQL %s cleanup: %w", version, err)
 	}
-	manifest := scheduledBackupManifestWith(scheduledBackupName, cluster, compressedBackupPath, compression)
+	manifest := scheduledBackupManifestWith(scheduledBackupName, cluster, invalidCompressionBackupPath, compression)
 	if _, err := kubectlApply(ctx, manifest); err != nil {
 		return fmt.Errorf("PostgreSQL %s scheduled backup apply: %w", version, err)
 	}
 	defer func() {
-		_ = s.cleanBackupArtifacts(context.WithoutCancel(ctx), cluster, scheduledBackupName, prefix)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		_ = s.cleanBackupArtifacts(cleanupCtx, cluster, scheduledBackupName, prefix)
 	}()
 	return waitFor(ctx, 2*time.Minute, func(ctx context.Context) error {
 		out, err := command(ctx, "kubectl", "-n", e2eNamespace, "get", "backup", "-l", "cnpg.io/cluster="+cluster,
@@ -198,6 +205,7 @@ func (s *suiteState) expectCompressionFailure(ctx context.Context, version, comp
 				return nil
 			}
 		}
-		return fmt.Errorf("PostgreSQL %s backup with compression %q: %q, want failed with %q", version, compression, out, want)
+		return fmt.Errorf("PostgreSQL %s backup with compression %q: %q, want failed with %q",
+			version, compression, out, want)
 	})
 }
