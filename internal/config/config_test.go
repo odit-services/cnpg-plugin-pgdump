@@ -41,6 +41,73 @@ func TestParseBackupConfigBackupUserParameter(t *testing.T) {
 	}
 }
 
+func TestParseBackupConfigCompressionParameter(t *testing.T) {
+	for _, value := range []string{
+		"", "0", "9", "none", "gzip", "gzip:9", "gzip:level=6", "lz4", "lz4:3", "zstd", "zstd:1", "zstd:-5",
+		"zstd:level=3,long", "zstd:long=ON",
+		// pg_dump checks the detail itself, so the plugin passes these through.
+		"gzip:10", "zstd:abc",
+	} {
+		cfg, err := ParseBackupConfig(map[string]string{"bucket": "team-backups", "compression": value}, Config{})
+		if err != nil {
+			t.Fatalf("compression %q: %v", value, err)
+		}
+		if cfg.Compression != value {
+			t.Fatalf("compression %q, want %q", cfg.Compression, value)
+		}
+	}
+}
+
+func TestParseBackupConfigCompressionDefaultsToUnset(t *testing.T) {
+	cfg, err := ParseBackupConfig(map[string]string{"bucket": "team-backups"}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Compression != "" {
+		t.Fatalf("compression %q, want unset", cfg.Compression)
+	}
+}
+
+func TestParseBackupConfigRejectsInvalidCompression(t *testing.T) {
+	for _, value := range []string{
+		"10", "-1", "zstd1", "ztsd:1", "brotli", "ZSTD", "gzip:", " 0", "lz4 ", "zstd: 1", "zstd:1 ",
+		"none:1", "none:0", "none:level=0",
+	} {
+		params := map[string]string{"bucket": "team-backups", "compression": value}
+		if _, err := ParseBackupConfig(params, Config{}); err == nil {
+			t.Fatalf("compression %q accepted", value)
+		}
+	}
+}
+
+func TestCheckCompressionForMajor(t *testing.T) {
+	tests := []struct {
+		value, major string
+		ok           bool
+	}{
+		{"", "15", true},
+		{"0", "15", true},
+		{"9", "15", true},
+		{"zstd:1", "15", false},
+		{"lz4", "15", false},
+		{"gzip", "15", false},
+		{"none", "15", false},
+		{"zstd:1", "16", true},
+		{"lz4", "17", true},
+		{"none", "18", true},
+		{"0", "", true},
+		{"zstd:1", "", false},
+		{"zstd:1", "abc", false},
+		{"zstd:1", "16.4", false},
+	}
+	for _, test := range tests {
+		err := CheckCompressionForMajor(test.value, test.major)
+		if (err == nil) != test.ok {
+			t.Fatalf("compression %q on PostgreSQL %s: err %v, want ok=%v", test.value, test.major, err, test.ok)
+		}
+	}
+}
+
 func TestParseBackupConfigSkipInaccessibleDatabasesParameter(t *testing.T) {
 	cfg, err := ParseBackupConfig(map[string]string{
 		"bucket": "team-backups", "skip_inaccessible_databases": "true",

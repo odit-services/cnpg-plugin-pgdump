@@ -25,7 +25,7 @@ type Connection struct {
 type DumpExecutor interface {
 	ServerMajor(ctx context.Context, conn Connection) (string, error)
 	ListDatabases(ctx context.Context, conn Connection, skipInaccessible bool) ([]string, error)
-	Dump(ctx context.Context, conn Connection, database, backupID, workDir string) (string, int64, error)
+	Dump(ctx context.Context, conn Connection, database, backupID, workDir, compression string) (string, int64, error)
 }
 
 type PGDumpExecutor struct {
@@ -114,7 +114,7 @@ func openPostgres(ctx context.Context, conn Connection) (*sql.DB, error) {
 }
 
 func (e *PGDumpExecutor) Dump(
-	ctx context.Context, conn Connection, database, backupID, workDir string,
+	ctx context.Context, conn Connection, database, backupID, workDir, compression string,
 ) (string, int64, error) {
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		return "", 0, err
@@ -130,14 +130,7 @@ func (e *PGDumpExecutor) Dump(
 		return "", 0, err
 	}
 
-	cmd := exec.CommandContext(ctx, binary,
-		"-Fc",
-		"-h", conn.Host,
-		"-p", fmt.Sprintf("%d", conn.Port),
-		"-U", conn.User,
-		"-d", database,
-		"-f", path,
-	)
+	cmd := exec.CommandContext(ctx, binary, pgDumpArgs(conn, database, path, compression)...)
 	cmd.Env = append(os.Environ(), "PGPASSWORD="+conn.Password)
 
 	output, err := cmd.CombinedOutput()
@@ -152,6 +145,21 @@ func (e *PGDumpExecutor) Dump(
 	}
 
 	return path, stat.Size(), nil
+}
+
+func pgDumpArgs(conn Connection, database, path, compression string) []string {
+	args := []string{
+		"-Fc",
+		"-h", conn.Host,
+		"-p", fmt.Sprintf("%d", conn.Port),
+		"-U", conn.User,
+		"-d", database,
+		"-f", path,
+	}
+	if compression != "" {
+		args = append(args, "--compress="+compression)
+	}
+	return args
 }
 
 func (e *PGDumpExecutor) binaryForConnection(ctx context.Context, conn Connection) (string, error) {

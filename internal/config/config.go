@@ -56,6 +56,7 @@ type BackupConfig struct {
 	BucketSecret          SecretKeyRef
 	BackupUser            string
 	SkipInaccessible      bool
+	Compression           string
 	VerifyLocalCRC        bool
 }
 
@@ -134,9 +135,13 @@ func ParseBackupConfig(parameters map[string]string, defaults Config) (BackupCon
 		BucketSecret:          secretRef(parameters, "bucket_secret", "bucket"),
 		BackupUser:            withDefault(parameters["backup_user"], DefaultBackupUser),
 		SkipInaccessible:      skipInaccessible,
+		Compression:           parameters["compression"],
 		VerifyLocalCRC:        verifyLocalCRC,
 	}
 
+	if err := ValidateCompression(cfg.Compression); err != nil {
+		return BackupConfig{}, err
+	}
 	if cfg.TargetType != DefaultTargetType {
 		return BackupConfig{}, errInvalidParameter("target_type", cfg.TargetType)
 	}

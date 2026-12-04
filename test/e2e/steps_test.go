@@ -60,6 +60,7 @@ type suiteState struct {
 	restoreTestEnabled bool
 	clusters           []string
 	largeCluster       string
+	compressedDumps    map[string]string
 }
 
 func InitializeScenario(ctx *godog.ScenarioContext) {
@@ -71,6 +72,7 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	state := &suiteState{
 		postgresVersions:   parseVersions(*postgresVersionsFlag),
 		verifiedVersions:   map[string]bool{},
+		compressedDumps:    map[string]string{},
 		pluginImage:        pluginImageBase + ":" + tag,
 		restoreTestEnabled: *e2eRestoreTestFlag,
 	}
@@ -86,6 +88,10 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Step(`^I run a large logical backup beyond the 30s timeout$`, state.iRunALargeLogicalBackupBeyondThe30sTimeout)
 	ctx.Step(`^the large backup should complete and upload dumps to RustFS$`, state.theLargeBackupShouldCompleteAndUploadDumpsToRustFS)
 	ctx.Step(`^the large backup should have taken longer than 30 seconds$`, state.theLargeBackupShouldHaveTakenLongerThan30Seconds)
+	ctx.Step(`^I run compressed logical backups for the configured PostgreSQL versions$`, state.iRunCompressedLogicalBackupsForTheConfiguredPostgreSQLVersions)
+	ctx.Step(`^every dump should use the requested compression and restore$`, state.everyDumpShouldUseTheRequestedCompressionAndRestore)
+	ctx.Step(`^a backup with an invalid compression should fail$`, state.aBackupWithAnInvalidCompressionShouldFail)
+	ctx.Step(`^a backup with a compression method should fail on PostgreSQL before 16$`, state.aBackupWithACompressionMethodShouldFailBeforePostgreSQL16)
 }
 
 func (s *suiteState) aKindClusterForPgdumpE2ETests(ctx context.Context) error {
@@ -160,7 +166,12 @@ func (s *suiteState) thePgdumpPluginIsDeployed(ctx context.Context) error {
 	if _, err := command(ctx, s.containerRuntime, "build", "-t", s.pluginImage, "."); err != nil {
 		return err
 	}
-	if _, err := command(ctx, s.containerRuntime, "push", "--tls-verify=false", s.pluginImage); err != nil {
+	// --tls-verify is podman only; docker already pushes over plain HTTP to a localhost registry.
+	pushArgs := []string{"push", s.pluginImage}
+	if filepath.Base(s.containerRuntime) == "podman" {
+		pushArgs = []string{"push", "--tls-verify=false", s.pluginImage}
+	}
+	if _, err := command(ctx, s.containerRuntime, pushArgs...); err != nil {
 		return err
 	}
 
@@ -1039,6 +1050,19 @@ spec:
 }
 
 func scheduledBackupManifest(name, cluster string) string {
+	return scheduledBackupManifestWith(name, cluster, "logical", "")
+}
+
+// scheduledBackupManifestWith returns a ScheduledBackup storing its dumps under
+// backupPath. compression sets the compression plugin parameter; empty leaves
+// it unset, so pg_dump keeps its default.
+func scheduledBackupManifestWith(name, cluster, backupPath, compression string) string {
+	// Either a full "compression: ..." parameter line or an empty line, which
+	// YAML ignores.
+	compressionParameter := ""
+	if compression != "" {
+		compressionParameter = fmt.Sprintf("compression: %q", compression)
+	}
 	return fmt.Sprintf(`
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
@@ -1056,7 +1080,8 @@ spec:
       backup_user: postgres
       bucket_secret_name: backup-s3-credentials
       bucket_secret_key: bucket
-      path: logical
+      path: %[4]s
+      %[5]s
       object_key_template: "{namespace}/{cluster}/{database}/{backup_id}.dump"
       retention_days: "30"
       endpoint_url_secret_name: backup-s3-credentials
@@ -1069,7 +1094,7 @@ spec:
       secret_access_key_secret_key: secret-access-key
   cluster:
     name: %[3]s
-`, name, e2eNamespace, cluster)
+`, name, e2eNamespace, cluster, backupPath, compressionParameter)
 }
 
 func parseVersions(value string) []string {

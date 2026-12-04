@@ -59,6 +59,9 @@ func (r *Runner) Run(
 	if err != nil {
 		return result, err
 	}
+	if err := config.CheckCompressionForMajor(backupConfig.Compression, conn.Major); err != nil {
+		return result, err
+	}
 
 	databases, err := r.Executor.ListDatabases(ctx, conn, backupConfig.SkipInaccessible)
 	if err != nil {
@@ -79,7 +82,7 @@ func (r *Runner) Run(
 	}
 
 	for _, database := range databases {
-		localPath, size, err := r.Executor.Dump(ctx, conn, database, id, r.AppConfig.WorkDir)
+		localPath, size, err := r.Executor.Dump(ctx, conn, database, id, r.AppConfig.WorkDir, backupConfig.Compression)
 		if err != nil {
 			return result, err
 		}
