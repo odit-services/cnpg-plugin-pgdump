@@ -61,6 +61,8 @@ type suiteState struct {
 	clusters           []string
 	largeCluster       string
 	compressedDumps    map[string]string
+	adHocCluster       string
+	adHocAppDump       string
 }
 
 func InitializeScenario(ctx *godog.ScenarioContext) {
@@ -92,6 +94,8 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Step(`^every dump should use the requested compression and restore$`, state.everyDumpShouldUseTheRequestedCompressionAndRestore)
 	ctx.Step(`^a backup with an invalid compression should fail$`, state.aBackupWithAnInvalidCompressionShouldFail)
 	ctx.Step(`^a backup with a compression method should fail on PostgreSQL before 16$`, state.aBackupWithACompressionMethodShouldFailBeforePostgreSQL16)
+	ctx.Step(`^I run an ad-hoc logical backup$`, state.iRunAnAdHocLogicalBackup)
+	ctx.Step(`^the ad-hoc backup should complete and upload dumps to RustFS$`, state.theAdHocBackupShouldCompleteAndUploadDumpsToRustFS)
 }
 
 func (s *suiteState) aKindClusterForPgdumpE2ETests(ctx context.Context) error {

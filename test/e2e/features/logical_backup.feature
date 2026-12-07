@@ -23,6 +23,15 @@ Feature: Logical pg_dump backups to RustFS
     And a backup with an invalid compression should fail
     And a backup with a compression method should fail on PostgreSQL before 16
 
+  @small
+  Scenario: Ad-hoc Backup uploads dumps without a ScheduledBackup
+    Given a kind cluster for pgdump e2e tests
+    And CloudNativePG is installed
+    And RustFS is running as the S3 target
+    And the pgdump plugin is deployed
+    When I run an ad-hoc logical backup
+    Then the ad-hoc backup should complete and upload dumps to RustFS
+
   @large
   Scenario: Large backup exceeding the old 30s plugin timeout completes
     Given a kind cluster for pgdump e2e tests
