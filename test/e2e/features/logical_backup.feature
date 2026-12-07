@@ -51,6 +51,15 @@ Feature: Logical pg_dump backups to RustFS
     When I run a logical backup with retention enabled
     Then expired dumps and their sidecars should be deleted
 
+  @small
+  Scenario: ScheduledBackup backs up with the default app user
+    Given a kind cluster for pgdump e2e tests
+    And CloudNativePG is installed
+    And RustFS is running as the S3 target
+    And the pgdump plugin is deployed
+    When I run a logical backup as the app user
+    Then the app user backup should complete and upload dumps to RustFS
+
   @large
   Scenario: Large backup exceeding the old 30s plugin timeout completes
     Given a kind cluster for pgdump e2e tests

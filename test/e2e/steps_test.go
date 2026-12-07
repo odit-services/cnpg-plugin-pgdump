@@ -65,6 +65,8 @@ type suiteState struct {
 	adHocAppDump       string
 	templateCluster    string
 	retentionCluster   string
+	appUserCluster     string
+	appUserAppDump     string
 }
 
 func InitializeScenario(ctx *godog.ScenarioContext) {
@@ -103,6 +105,8 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Step(`^a backup with an invalid object key template should fail$`, state.aBackupWithAnInvalidObjectKeyTemplateShouldFail)
 	ctx.Step(`^I run a logical backup with retention enabled$`, state.iRunALogicalBackupWithRetentionEnabled)
 	ctx.Step(`^expired dumps and their sidecars should be deleted$`, state.expiredDumpsAndTheirSidecarsShouldBeDeleted)
+	ctx.Step(`^I run a logical backup as the app user$`, state.iRunALogicalBackupAsTheAppUser)
+	ctx.Step(`^the app user backup should complete and upload dumps to RustFS$`, state.theAppUserBackupShouldCompleteAndUploadDumpsToRustFS)
 }
 
 func (s *suiteState) aKindClusterForPgdumpE2ETests(ctx context.Context) error {
