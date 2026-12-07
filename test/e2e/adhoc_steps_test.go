@@ -53,12 +53,14 @@ func (s *suiteState) iRunAnAdHocLogicalBackup(ctx context.Context) error {
 		return errors.New("no PostgreSQL versions configured")
 	}
 	version := s.postgresVersions[0]
-	cluster, err := ensureSampleCluster(ctx, version)
-	if err != nil {
+	cluster := s.clusterName(version)
+	if err := ensureSampleCluster(ctx, cluster, version); err != nil {
 		return err
 	}
 	backupName := "adhoc-" + cluster
 	prefix := fmt.Sprintf("%s/%s/%s/", adhocBackupPath, e2eNamespace, cluster)
+	s.trackNamedBackup(backupName)
+	s.trackPrefix(prefix)
 
 	if err := s.cleanBackupArtifacts(ctx, cluster, backupName, prefix); err != nil {
 		return fmt.Errorf("ad-hoc backup cleanup: %w", err)
@@ -83,7 +85,7 @@ func (s *suiteState) iRunAnAdHocLogicalBackup(ctx context.Context) error {
 		return fmt.Errorf("wait for ad-hoc dumps: %w", err)
 	}
 
-	keys, err := s.runInAWSPodOutput(ctx,
+	keys, err := runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "list-objects-v2",
 		"--bucket", rustFSBucket, "--prefix", prefix,
 		"--query", "Contents[?ends_with(Key, '.dump')].Key", "--output", "text",

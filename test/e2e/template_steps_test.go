@@ -73,12 +73,14 @@ func (s *suiteState) iRunALogicalBackupWithACustomObjectKeyTemplate(ctx context.
 		return errors.New("no PostgreSQL versions configured")
 	}
 	version := s.postgresVersions[0]
-	cluster, err := ensureSampleCluster(ctx, version)
-	if err != nil {
+	cluster := s.clusterName(version)
+	if err := ensureSampleCluster(ctx, cluster, version); err != nil {
 		return err
 	}
 	scheduledBackupName := "custom-template-" + cluster
 	prefix := fmt.Sprintf("%s/", customTemplateBackupPath)
+	s.trackScheduledBackup(scheduledBackupName)
+	s.trackPrefix(prefix)
 
 	if err := s.cleanBackupArtifacts(ctx, cluster, scheduledBackupName, prefix); err != nil {
 		return fmt.Errorf("custom template cleanup: %w", err)
@@ -111,7 +113,7 @@ func (s *suiteState) theDumpsShouldFollowTheCustomObjectKeyTemplate(ctx context.
 	if cluster == "" {
 		return errors.New("no custom template backup was run")
 	}
-	keys, err := s.runInAWSPodOutput(ctx,
+	keys, err := runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "list-objects-v2",
 		"--bucket", rustFSBucket, "--prefix", customTemplateBackupPath+"/",
 		"--query", "Contents[?ends_with(Key, '.dump')].Key", "--output", "text",
@@ -151,12 +153,14 @@ func (s *suiteState) aBackupWithAnInvalidObjectKeyTemplateShouldFail(ctx context
 		return errors.New("no PostgreSQL versions configured")
 	}
 	version := s.postgresVersions[0]
-	cluster, err := ensureSampleCluster(ctx, version)
-	if err != nil {
+	cluster := s.clusterName(version)
+	if err := ensureSampleCluster(ctx, cluster, version); err != nil {
 		return err
 	}
 	scheduledBackupName := "bad-template-" + cluster
 	prefix := fmt.Sprintf("%s/", invalidTemplateBackupPath)
+	s.trackScheduledBackup(scheduledBackupName)
+	s.trackPrefix(prefix)
 	manifest := scheduledBackupManifestFull(scheduledBackupName, cluster, "postgres",
 		invalidTemplateBackupPath, invalidObjectKeyTemplate, "30", "")
 	return s.expectBackupFailure(ctx, cluster, scheduledBackupName, prefix, manifest,

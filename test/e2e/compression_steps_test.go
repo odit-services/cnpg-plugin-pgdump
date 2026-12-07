@@ -43,33 +43,34 @@ func (s *suiteState) iRunCompressedLogicalBackupsForTheConfiguredPostgreSQLVersi
 	return nil
 }
 
-// ensureSampleCluster creates and seeds the cluster of a PostgreSQL version,
-// reusing the one left by an earlier scenario when it exists.
-func ensureSampleCluster(ctx context.Context, version string) (string, error) {
-	cluster := "pgdump-pg" + version
+// ensureSampleCluster creates and seeds the cluster with the given name,
+// reusing it when an earlier step left it behind.
+func ensureSampleCluster(ctx context.Context, cluster, version string) error {
 	if _, err := kubectlApply(ctx, cnpgClusterManifest(cluster, version)); err != nil {
-		return "", fmt.Errorf("PostgreSQL %s cluster apply: %w", version, err)
+		return fmt.Errorf("PostgreSQL %s cluster apply: %w", version, err)
 	}
 	if err := waitForClusterReady(ctx, cluster); err != nil {
-		return "", fmt.Errorf("PostgreSQL %s cluster ready: %w", version, err)
+		return fmt.Errorf("PostgreSQL %s cluster ready: %w", version, err)
 	}
 	if err := createSecondDatabase(ctx, cluster); err != nil {
-		return "", fmt.Errorf("PostgreSQL %s create extra database: %w", version, err)
+		return fmt.Errorf("PostgreSQL %s create extra database: %w", version, err)
 	}
 	if err := seedSampleData(ctx, cluster); err != nil {
-		return "", fmt.Errorf("PostgreSQL %s seed data: %w", version, err)
+		return fmt.Errorf("PostgreSQL %s seed data: %w", version, err)
 	}
-	return cluster, nil
+	return nil
 }
 
 func (s *suiteState) runCompressedBackupForVersion(ctx context.Context, version string) error {
 	compression, _ := compressionForVersion(version)
-	cluster, err := ensureSampleCluster(ctx, version)
-	if err != nil {
+	cluster := s.clusterName(version)
+	if err := ensureSampleCluster(ctx, cluster, version); err != nil {
 		return err
 	}
 	scheduledBackupName := "compressed-" + cluster
 	prefix := fmt.Sprintf("%s/%s/%s/", compressedBackupPath, e2eNamespace, cluster)
+	s.trackScheduledBackup(scheduledBackupName)
+	s.trackPrefix(prefix)
 
 	if err := s.cleanBackupArtifacts(ctx, cluster, scheduledBackupName, prefix); err != nil {
 		return fmt.Errorf("PostgreSQL %s cleanup: %w", version, err)
@@ -85,7 +86,7 @@ func (s *suiteState) runCompressedBackupForVersion(ctx context.Context, version 
 		return fmt.Errorf("PostgreSQL %s wait for compressed dumps: %w", version, err)
 	}
 
-	keys, err := s.runInAWSPodOutput(ctx,
+	keys, err := runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "list-objects-v2",
 		"--bucket", rustFSBucket, "--prefix", prefix,
 		"--query", "Contents[?ends_with(Key, '.dump')].Key", "--output", "text",
@@ -121,7 +122,7 @@ func (s *suiteState) everyDumpShouldUseTheRequestedCompressionAndRestore(ctx con
 		if err != nil {
 			return err
 		}
-		pod := "pgdump-pg" + version + "-1"
+		pod := s.clusterName(version) + "-1"
 
 		toc, err := pgRestoreFromStdin(ctx, pod, dump, "-l")
 		if err != nil {
@@ -172,12 +173,14 @@ func (s *suiteState) aBackupWithACompressionMethodShouldFailBeforePostgreSQL16(c
 }
 
 func (s *suiteState) expectCompressionFailure(ctx context.Context, version, compression, want string) error {
-	cluster, err := ensureSampleCluster(ctx, version)
-	if err != nil {
+	cluster := s.clusterName(version)
+	if err := ensureSampleCluster(ctx, cluster, version); err != nil {
 		return err
 	}
 	scheduledBackupName := "bad-compression-" + cluster
 	prefix := fmt.Sprintf("%s/%s/%s/", invalidCompressionBackupPath, e2eNamespace, cluster)
+	s.trackScheduledBackup(scheduledBackupName)
+	s.trackPrefix(prefix)
 	if err := s.cleanBackupArtifacts(ctx, cluster, scheduledBackupName, prefix); err != nil {
 		return fmt.Errorf("PostgreSQL %s cleanup: %w", version, err)
 	}

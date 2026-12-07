@@ -268,7 +268,7 @@ task docker-build IMAGE=platform/cnpg-plugin-pgdump:latest
 
 ## E2E Tests
 
-The Cucumber/Godog E2E suite creates a Kind cluster, installs CloudNativePG, runs RustFS as the S3 target, deploys the plugin image, and triggers a CNPG `ScheduledBackup` for each configured PostgreSQL major version.
+The E2E suite creates a Kind cluster, installs CloudNativePG, runs RustFS as the S3 target, builds and deploys the plugin image once, and then runs one Go test per scenario. Every test provisions its own CNPG clusters, so tests can run in parallel (up to `-parallelism`, `1` runs serially); shared setup happens a single time no matter how many scenarios run.
 
 Required local CLIs:
 
@@ -296,7 +296,7 @@ Run for multiple versions:
 make e2e POSTGRES_VERSIONS=15,16,17,18
 ```
 
-Run multiple versions concurrently:
+Run tests concurrently (default `2`, `1` runs serially):
 
 ```sh
 make e2e POSTGRES_VERSIONS=15,16,17 E2E_PARALLELISM=3

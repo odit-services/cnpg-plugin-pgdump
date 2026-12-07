@@ -26,7 +26,6 @@ import (
 	"time"
 
 	cnpgv1 "github.com/cloudnative-pg/api/pkg/api/v1"
-	"github.com/cucumber/godog"
 )
 
 const (
@@ -47,15 +46,12 @@ const (
 var postgresVersionsFlag = flag.String("postgres-versions", envDefault("POSTGRES_VERSIONS", defaultPGVersion), "comma-separated PostgreSQL major versions to test")
 var containerRuntimeFlag = flag.String("container-runtime", envDefault("CONTAINER_RUNTIME", "auto"), "container runtime for image builds: auto, docker, or podman")
 var pluginImageTag = flag.String("plugin-image-tag", envDefault("PLUGIN_IMAGE_TAG", ""), "unique tag for the e2e plugin image; auto-generated if empty")
-var e2eParallelismFlag = flag.Int("parallelism", envDefaultInt("E2E_PARALLELISM", 2), "maximum PostgreSQL versions to test concurrently")
+var e2eParallelismFlag = flag.Int("parallelism", envDefaultInt("E2E_PARALLELISM", 2), "maximum tests to run concurrently; 1 runs serially")
 var e2eRestoreTestFlag = flag.Bool("restore-test", envDefaultBool("E2E_RESTORE_TEST", false), "enable restore-from-S3 test after each backup")
-var e2eTagsFlag = flag.String("e2e-tags", envDefault("E2E_TAGS", ""), "godog tag expression to select scenarios (e.g. \"@small\"); empty runs all")
 
 type suiteState struct {
 	postgresVersions   []string
 	verifiedVersions   map[string]bool
-	containerRuntime   string
-	pluginImage        string
 	mu                 sync.Mutex
 	restoreTestEnabled bool
 	clusters           []string
@@ -67,55 +63,79 @@ type suiteState struct {
 	retentionCluster   string
 	appUserCluster     string
 	appUserAppDump     string
+	// tag isolates this test's CNPG clusters from parallel tests.
+	tag string
+	// scheduledBackups, namedBackups and cleanupPrefixes are removed by
+	// cleanupTestResources.
+	scheduledBackups []string
+	namedBackups     []string
+	cleanupPrefixes  []string
 }
 
-func InitializeScenario(ctx *godog.ScenarioContext) {
-	tag := *pluginImageTag
-	if tag == "" {
-		tag = fmt.Sprintf("e2e-%d", time.Now().Unix())
-	}
-
-	state := &suiteState{
-		postgresVersions:   parseVersions(*postgresVersionsFlag),
-		verifiedVersions:   map[string]bool{},
-		compressedDumps:    map[string]string{},
-		pluginImage:        pluginImageBase + ":" + tag,
-		restoreTestEnabled: *e2eRestoreTestFlag,
-	}
-
-	ctx.Step(`^a kind cluster for pgdump e2e tests$`, state.aKindClusterForPgdumpE2ETests)
-	ctx.Step(`^CloudNativePG is installed$`, state.cloudNativePGIsInstalled)
-	ctx.Step(`^RustFS is running as the S3 target$`, state.rustFSIsRunningAsTheS3Target)
-	ctx.Step(`^the pgdump plugin is deployed$`, state.thePgdumpPluginIsDeployed)
-	ctx.Step(`^I run logical backups for the configured PostgreSQL versions$`, state.iRunLogicalBackupsForTheConfiguredPostgreSQLVersions)
-	ctx.Step(`^every PostgreSQL version should have uploaded dumps to RustFS$`, state.everyPostgreSQLVersionShouldHaveUploadedDumpsToRustFS)
-	ctx.Step(`^the postgres pods should contain the backup sidecar$`, state.thePostgresPodsShouldContainTheBackupSidecar)
-	ctx.Step(`^I should be able to restore dumps from S3$`, state.iShouldBeAbleToRestoreDumpsFromS3)
-	ctx.Step(`^I run a large logical backup beyond the 30s timeout$`, state.iRunALargeLogicalBackupBeyondThe30sTimeout)
-	ctx.Step(`^the large backup should complete and upload dumps to RustFS$`, state.theLargeBackupShouldCompleteAndUploadDumpsToRustFS)
-	ctx.Step(`^the large backup should have taken longer than 30 seconds$`, state.theLargeBackupShouldHaveTakenLongerThan30Seconds)
-	ctx.Step(`^I run compressed logical backups for the configured PostgreSQL versions$`, state.iRunCompressedLogicalBackupsForTheConfiguredPostgreSQLVersions)
-	ctx.Step(`^every dump should use the requested compression and restore$`, state.everyDumpShouldUseTheRequestedCompressionAndRestore)
-	ctx.Step(`^a backup with an invalid compression should fail$`, state.aBackupWithAnInvalidCompressionShouldFail)
-	ctx.Step(`^a backup with a compression method should fail on PostgreSQL before 16$`, state.aBackupWithACompressionMethodShouldFailBeforePostgreSQL16)
-	ctx.Step(`^I run an ad-hoc logical backup$`, state.iRunAnAdHocLogicalBackup)
-	ctx.Step(`^the ad-hoc backup should complete and upload dumps to RustFS$`, state.theAdHocBackupShouldCompleteAndUploadDumpsToRustFS)
-	ctx.Step(`^I run a logical backup with a custom object key template$`, state.iRunALogicalBackupWithACustomObjectKeyTemplate)
-	ctx.Step(`^the dumps should follow the custom object key template$`, state.theDumpsShouldFollowTheCustomObjectKeyTemplate)
-	ctx.Step(`^a backup with an invalid object key template should fail$`, state.aBackupWithAnInvalidObjectKeyTemplateShouldFail)
-	ctx.Step(`^I run a logical backup with retention enabled$`, state.iRunALogicalBackupWithRetentionEnabled)
-	ctx.Step(`^expired dumps and their sidecars should be deleted$`, state.expiredDumpsAndTheirSidecarsShouldBeDeleted)
-	ctx.Step(`^I run a logical backup as the app user$`, state.iRunALogicalBackupAsTheAppUser)
-	ctx.Step(`^the app user backup should complete and upload dumps to RustFS$`, state.theAppUserBackupShouldCompleteAndUploadDumpsToRustFS)
+// clusterName returns the CNPG cluster for a PostgreSQL version, isolated by
+// this test's tag so parallel tests never share a cluster.
+func (s *suiteState) clusterName(version string) string {
+	return "pgdump-pg" + version + "-" + s.tag
 }
 
-func (s *suiteState) aKindClusterForPgdumpE2ETests(ctx context.Context) error {
-	runtime, err := detectContainerRuntime(ctx)
-	if err != nil {
-		return err
-	}
-	s.containerRuntime = runtime
+func (s *suiteState) trackScheduledBackup(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scheduledBackups = append(s.scheduledBackups, name)
+}
 
+func (s *suiteState) trackNamedBackup(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.namedBackups = append(s.namedBackups, name)
+}
+
+func (s *suiteState) trackPrefix(prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, existing := range s.cleanupPrefixes {
+		if existing == prefix {
+			return
+		}
+	}
+	s.cleanupPrefixes = append(s.cleanupPrefixes, prefix)
+}
+
+// cleanupTestResources deletes this test's CNPG clusters, backup resources
+// and S3 prefixes. All deletions are best-effort.
+func (s *suiteState) cleanupTestResources(ctx context.Context) {
+	s.mu.Lock()
+	clusters := append([]string{}, s.clusters...)
+	if s.largeCluster != "" {
+		clusters = append(clusters, s.largeCluster)
+	}
+	scheduledBackups := append([]string{}, s.scheduledBackups...)
+	namedBackups := append([]string{}, s.namedBackups...)
+	prefixes := append([]string{}, s.cleanupPrefixes...)
+	s.mu.Unlock()
+
+	seen := map[string]bool{}
+	for _, cluster := range clusters {
+		if cluster == "" || seen[cluster] {
+			continue
+		}
+		seen[cluster] = true
+		_, _ = command(ctx, "kubectl", "-n", e2eNamespace, "delete", "cluster", cluster, "--ignore-not-found", "--timeout=120s")
+		_, _ = command(ctx, "kubectl", "-n", e2eNamespace, "delete", "scheduledbackup", "-l", "cnpg.io/cluster="+cluster, "--ignore-not-found", "--timeout=120s")
+		_, _ = command(ctx, "kubectl", "-n", e2eNamespace, "delete", "backup", "-l", "cnpg.io/cluster="+cluster, "--ignore-not-found", "--timeout=120s")
+	}
+	for _, name := range scheduledBackups {
+		_, _ = command(ctx, "kubectl", "-n", e2eNamespace, "delete", "scheduledbackup", name, "--ignore-not-found", "--timeout=120s")
+	}
+	for _, name := range namedBackups {
+		_, _ = command(ctx, "kubectl", "-n", e2eNamespace, "delete", "backup", name, "--ignore-not-found", "--timeout=120s")
+	}
+	for _, prefix := range prefixes {
+		_ = deleteS3Prefix(ctx, prefix)
+	}
+}
+
+func ensureKindCluster(ctx context.Context) error {
 	if _, err := command(ctx, "kind", "get", "clusters"); err != nil {
 		return fmt.Errorf("kind CLI is required: %w", err)
 	}
@@ -133,7 +153,7 @@ func (s *suiteState) aKindClusterForPgdumpE2ETests(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := s.ensureLocalRegistry(ctx); err != nil {
+	if err := ensureLocalRegistry(ctx, testRuntime); err != nil {
 		return err
 	}
 
@@ -143,7 +163,7 @@ func (s *suiteState) aKindClusterForPgdumpE2ETests(ctx context.Context) error {
 	return nil
 }
 
-func (s *suiteState) cloudNativePGIsInstalled(ctx context.Context) error {
+func installCloudNativePG(ctx context.Context) error {
 	manifest := fmt.Sprintf("https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v%s/cnpg-%s.yaml", cnpgVersion, cnpgVersion)
 	if _, err := command(ctx, "kubectl", "apply", "--server-side", "-f", manifest); err != nil {
 		return err
@@ -154,7 +174,7 @@ func (s *suiteState) cloudNativePGIsInstalled(ctx context.Context) error {
 	})
 }
 
-func (s *suiteState) rustFSIsRunningAsTheS3Target(ctx context.Context) error {
+func deployRustFS(ctx context.Context) error {
 	if _, err := kubectlApply(ctx, rustFSManifest()); err != nil {
 		return err
 	}
@@ -165,32 +185,25 @@ func (s *suiteState) rustFSIsRunningAsTheS3Target(ctx context.Context) error {
 		return err
 	}
 
-	return s.runInAWSPod(ctx,
+	return runInAWSPod(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "create-bucket", "--bucket", rustFSBucket,
 	)
 }
 
-func (s *suiteState) thePgdumpPluginIsDeployed(ctx context.Context) error {
-	if s.containerRuntime == "" {
-		runtime, err := detectContainerRuntime(ctx)
-		if err != nil {
-			return err
-		}
-		s.containerRuntime = runtime
-	}
-	if _, err := command(ctx, s.containerRuntime, "build", "-t", s.pluginImage, "."); err != nil {
+func deployPlugin(ctx context.Context) error {
+	if _, err := command(ctx, testRuntime, "build", "-t", testPluginImage, "."); err != nil {
 		return err
 	}
 	// --tls-verify is podman only; docker already pushes over plain HTTP to a localhost registry.
-	pushArgs := []string{"push", s.pluginImage}
-	if filepath.Base(s.containerRuntime) == "podman" {
-		pushArgs = []string{"push", "--tls-verify=false", s.pluginImage}
+	pushArgs := []string{"push", testPluginImage}
+	if filepath.Base(testRuntime) == "podman" {
+		pushArgs = []string{"push", "--tls-verify=false", testPluginImage}
 	}
-	if _, err := command(ctx, s.containerRuntime, pushArgs...); err != nil {
+	if _, err := command(ctx, testRuntime, pushArgs...); err != nil {
 		return err
 	}
 
-	manifest, err := s.pluginManifest()
+	manifest, err := pluginManifest(testPluginImage)
 	if err != nil {
 		return err
 	}
@@ -203,13 +216,13 @@ func (s *suiteState) thePgdumpPluginIsDeployed(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := s.restartOperatorForPluginDiscovery(ctx); err != nil {
+	if err := restartOperatorForPluginDiscovery(ctx); err != nil {
 		return err
 	}
 	return nil
 }
 
-func (s *suiteState) restartOperatorForPluginDiscovery(ctx context.Context) error {
+func restartOperatorForPluginDiscovery(ctx context.Context) error {
 	if _, err := kubectlApply(ctx, operatorPluginConfigManifest()); err != nil {
 		return err
 	}
@@ -276,9 +289,11 @@ func (s *suiteState) iRunLogicalBackupsForTheConfiguredPostgreSQLVersions(ctx co
 }
 
 func (s *suiteState) runLogicalBackupForVersion(ctx context.Context, version string) error {
-	cluster := "pgdump-pg" + version
+	cluster := s.clusterName(version)
 	scheduledBackupName := "logical-" + cluster
 	prefix := fmt.Sprintf("logical/%s/%s/", e2eNamespace, cluster)
+	s.trackScheduledBackup(scheduledBackupName)
+	s.trackPrefix(prefix)
 
 	if err := s.cleanBackupArtifacts(ctx, cluster, scheduledBackupName, prefix); err != nil {
 		return fmt.Errorf("PostgreSQL %s cleanup: %w", version, err)
@@ -322,7 +337,7 @@ func (s *suiteState) runLogicalBackupForVersion(ctx context.Context, version str
 func (s *suiteState) cleanBackupArtifacts(ctx context.Context, cluster, scheduledBackupName, prefix string) error {
 	_, _ = command(ctx, "kubectl", "-n", e2eNamespace, "delete", "scheduledbackup", scheduledBackupName, "--ignore-not-found", "--timeout=120s")
 	_, _ = command(ctx, "kubectl", "-n", e2eNamespace, "delete", "backup", "-l", "cnpg.io/cluster="+cluster, "--ignore-not-found", "--timeout=120s")
-	return s.deleteS3Prefix(ctx, prefix)
+	return deleteS3Prefix(ctx, prefix)
 }
 
 func (s *suiteState) everyPostgreSQLVersionShouldHaveUploadedDumpsToRustFS() error {
@@ -337,16 +352,12 @@ func (s *suiteState) everyPostgreSQLVersionShouldHaveUploadedDumpsToRustFS() err
 	return nil
 }
 
-func (s *suiteState) iShouldBeAbleToRestoreDumpsFromS3() error {
-	return nil
-}
-
 func (s *suiteState) restoreBackupForVersion(ctx context.Context, version string) error {
-	cluster := "pgdump-pg" + version
+	cluster := s.clusterName(version)
 	ns := e2eNamespace
 	pod := cluster + "-1"
 
-	allOutput, err := s.runInAWSPodOutput(ctx,
+	allOutput, err := runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "list-objects-v2",
 		"--bucket", rustFSBucket,
 		"--prefix", fmt.Sprintf("logical/%s/%s/", ns, cluster),
@@ -409,7 +420,7 @@ func (s *suiteState) restoreBackupForVersion(ctx context.Context, version string
 }
 
 func (s *suiteState) downloadDump(ctx context.Context, dumpKey string) (string, error) {
-	head, err := s.runInAWSPodOutput(ctx,
+	head, err := runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "head-object",
 		"--bucket", rustFSBucket,
 		"--key", dumpKey,
@@ -429,7 +440,7 @@ func (s *suiteState) downloadDump(ctx context.Context, dumpKey string) (string, 
 		return "", fmt.Errorf("head-object %s returned invalid ContentLength %q", dumpKey, headFields[0])
 	}
 
-	dumpData, err := s.runInAWSPodOutput(ctx,
+	dumpData, err := runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3", "cp", "s3://"+rustFSBucket+"/"+dumpKey, "-",
 	)
 	if err != nil {
@@ -442,7 +453,7 @@ func (s *suiteState) downloadDump(ctx context.Context, dumpKey string) (string, 
 	}
 	dumpData = dumpData[:size]
 
-	sidecarData, err := s.runInAWSPodOutput(ctx,
+	sidecarData, err := runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3", "cp", "s3://"+rustFSBucket+"/"+dumpKey+".sha256", "-",
 	)
 	if err != nil {
@@ -559,9 +570,11 @@ func (s *suiteState) iRunALargeLogicalBackupBeyondThe30sTimeout(ctx context.Cont
 		return errors.New("no PostgreSQL versions configured")
 	}
 	version := s.postgresVersions[0]
-	cluster := "pgdump-pg" + version + "-large"
+	cluster := s.clusterName(version) + "-large"
 	scheduledBackupName := "logical-" + cluster
 	prefix := fmt.Sprintf("logical/%s/%s/", e2eNamespace, cluster)
+	s.trackScheduledBackup(scheduledBackupName)
+	s.trackPrefix(prefix)
 
 	if err := s.cleanBackupArtifacts(ctx, cluster, scheduledBackupName, prefix); err != nil {
 		return fmt.Errorf("large backup cleanup: %w", err)
@@ -637,7 +650,7 @@ func (s *suiteState) theLargeBackupShouldHaveTakenLongerThan30Seconds(ctx contex
 
 func (s *suiteState) waitForS3Objects(ctx context.Context, prefix string, want int) error {
 	return waitFor(ctx, 10*time.Minute, func(ctx context.Context) error {
-		output, err := s.runInAWSPodOutput(ctx,
+		output, err := runInAWSPodOutput(ctx,
 			"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "list-objects-v2",
 			"--bucket", rustFSBucket,
 			"--prefix", prefix,
@@ -675,8 +688,8 @@ func s3ObjectKeys(output string) []string {
 	return keys
 }
 
-func (s *suiteState) deleteS3Prefix(ctx context.Context, prefix string) error {
-	return s.runInAWSPod(ctx,
+func deleteS3Prefix(ctx context.Context, prefix string) error {
+	return runInAWSPod(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3", "rm", "s3://"+rustFSBucket+"/"+prefix, "--recursive",
 	)
 }
@@ -691,12 +704,12 @@ func firstInteger(output string) (int, error) {
 	return 0, fmt.Errorf("no integer found in output: %s", output)
 }
 
-func (s *suiteState) runInAWSPod(ctx context.Context, args ...string) error {
-	_, err := s.runInAWSPodOutput(ctx, args...)
+func runInAWSPod(ctx context.Context, args ...string) error {
+	_, err := runInAWSPodOutput(ctx, args...)
 	return err
 }
 
-func (s *suiteState) runInAWSPodOutput(ctx context.Context, args ...string) (string, error) {
+func runInAWSPodOutput(ctx context.Context, args ...string) (string, error) {
 	podName := fmt.Sprintf("aws-cli-%d", time.Now().UnixNano())
 	runArgs := []string{
 		"-n", e2eNamespace, "run", podName, "--rm", "-i", "--restart=Never",
@@ -710,10 +723,10 @@ func (s *suiteState) runInAWSPodOutput(ctx context.Context, args ...string) (str
 	return command(ctx, "kubectl", runArgs...)
 }
 
-func (s *suiteState) ensureLocalRegistry(ctx context.Context) error {
-	_, _ = command(ctx, s.containerRuntime, "rm", "-f", registryName)
+func ensureLocalRegistry(ctx context.Context, containerRuntime string) error {
+	_, _ = command(ctx, containerRuntime, "rm", "-f", registryName)
 
-	_, err := command(ctx, s.containerRuntime,
+	_, err := command(ctx, containerRuntime,
 		"run", "-d", "--restart=always",
 		"--network", "kind",
 		"-p", "127.0.0.1:"+registryPort+":5000",
@@ -868,14 +881,14 @@ spec:
 `, e2eNamespace, rustFSAccessKey, rustFSSecretKey, rustFSEndpoint, rustFSBucket)
 }
 
-func (s *suiteState) pluginManifest() (string, error) {
+func pluginManifest(pluginImage string) (string, error) {
 	path := filepath.Join(repoRoot(), "kubernetes", "deployment.yaml")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	manifest := strings.ReplaceAll(string(data), "platform/cnpg-plugin-pgdump:latest", s.pluginImage)
-	manifest = strings.ReplaceAll(manifest, "image: "+s.pluginImage, "image: "+s.pluginImage+"\n          imagePullPolicy: IfNotPresent")
+	manifest := strings.ReplaceAll(string(data), "platform/cnpg-plugin-pgdump:latest", pluginImage)
+	manifest = strings.ReplaceAll(manifest, "image: "+pluginImage, "image: "+pluginImage+"\n          imagePullPolicy: IfNotPresent")
 	manifest = strings.ReplaceAll(manifest, "value: us-east-1", "value: us-east-1")
 	tlsManifest, err := pluginTLSSecretsManifest()
 	if err != nil {

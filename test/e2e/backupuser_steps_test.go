@@ -17,12 +17,14 @@ func (s *suiteState) iRunALogicalBackupAsTheAppUser(ctx context.Context) error {
 		return errors.New("no PostgreSQL versions configured")
 	}
 	version := s.postgresVersions[0]
-	cluster, err := ensureSampleCluster(ctx, version)
-	if err != nil {
+	cluster := s.clusterName(version)
+	if err := ensureSampleCluster(ctx, cluster, version); err != nil {
 		return err
 	}
 	scheduledBackupName := "app-user-" + cluster
 	prefix := fmt.Sprintf("%s/%s/%s/", appUserBackupPath, e2eNamespace, cluster)
+	s.trackScheduledBackup(scheduledBackupName)
+	s.trackPrefix(prefix)
 
 	if err := s.cleanBackupArtifacts(ctx, cluster, scheduledBackupName, prefix); err != nil {
 		return fmt.Errorf("app user backup cleanup: %w", err)
@@ -39,7 +41,7 @@ func (s *suiteState) iRunALogicalBackupAsTheAppUser(ctx context.Context) error {
 		return fmt.Errorf("wait for app user dumps: %w", err)
 	}
 
-	keys, err := s.runInAWSPodOutput(ctx,
+	keys, err := runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "list-objects-v2",
 		"--bucket", rustFSBucket, "--prefix", prefix,
 		"--query", "Contents[?ends_with(Key, '.dump')].Key", "--output", "text",

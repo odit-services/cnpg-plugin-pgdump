@@ -21,13 +21,16 @@ func (s *suiteState) iRunALogicalBackupWithRetentionEnabled(ctx context.Context)
 		return errors.New("no PostgreSQL versions configured")
 	}
 	version := s.postgresVersions[0]
-	cluster, err := ensureSampleCluster(ctx, version)
-	if err != nil {
+	cluster := s.clusterName(version)
+	if err := ensureSampleCluster(ctx, cluster, version); err != nil {
 		return err
 	}
 	firstBackupName := "retention-" + cluster
 	secondBackupName := "retention-second-" + cluster
 	prefix := fmt.Sprintf("%s/", retentionBackupPath)
+	s.trackScheduledBackup(firstBackupName)
+	s.trackScheduledBackup(secondBackupName)
+	s.trackPrefix(prefix)
 
 	if err := s.cleanBackupArtifacts(ctx, cluster, firstBackupName, prefix); err != nil {
 		return fmt.Errorf("retention cleanup: %w", err)
@@ -59,7 +62,7 @@ func (s *suiteState) iRunALogicalBackupWithRetentionEnabled(ctx context.Context)
 		{appDump, staleDump},
 		{appDump + ".sha256", staleDump + ".sha256"},
 	} {
-		if _, err := s.runInAWSPodOutput(ctx,
+		if _, err := runInAWSPodOutput(ctx,
 			"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "copy-object",
 			"--copy-source", rustFSBucket+"/"+pair[0], "--bucket", rustFSBucket, "--key", pair[1],
 		); err != nil {
@@ -94,7 +97,7 @@ func (s *suiteState) iRunALogicalBackupWithRetentionEnabled(ctx context.Context)
 
 // appDumpKey returns the key of the app database dump under prefix.
 func (s *suiteState) appDumpKey(ctx context.Context, prefix string) (string, error) {
-	keys, err := s.runInAWSPodOutput(ctx,
+	keys, err := runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "list-objects-v2",
 		"--bucket", rustFSBucket, "--prefix", prefix,
 		"--query", "Contents[?ends_with(Key, '.dump')].Key", "--output", "text",
@@ -119,7 +122,7 @@ func (s *suiteState) expiredDumpsAndTheirSidecarsShouldBeDeleted(ctx context.Con
 	if cluster == "" {
 		return errors.New("no retention backup was run")
 	}
-	out, err := s.runInAWSPodOutput(ctx,
+	out, err := runInAWSPodOutput(ctx,
 		"aws", "--endpoint-url", "http://rustfs:9000", "s3api", "list-objects-v2",
 		"--bucket", rustFSBucket, "--prefix", retentionBackupPath+"/",
 		"--query", "Contents[].Key", "--output", "text",
