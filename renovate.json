@@ -7,7 +7,7 @@
   "constraints": {
     "go": "1.27"
   },
-  "postUpdateOptions": ["gomodTidy"],
+  "postUpdateOptions": ["gomodTidyE"],
   "packageRules": [
     {
       "description": "Group Kubernetes ecosystem updates (must land together)",
