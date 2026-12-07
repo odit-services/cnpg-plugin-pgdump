@@ -63,6 +63,7 @@ type suiteState struct {
 	compressedDumps    map[string]string
 	adHocCluster       string
 	adHocAppDump       string
+	templateCluster    string
 }
 
 func InitializeScenario(ctx *godog.ScenarioContext) {
@@ -96,6 +97,9 @@ func InitializeScenario(ctx *godog.ScenarioContext) {
 	ctx.Step(`^a backup with a compression method should fail on PostgreSQL before 16$`, state.aBackupWithACompressionMethodShouldFailBeforePostgreSQL16)
 	ctx.Step(`^I run an ad-hoc logical backup$`, state.iRunAnAdHocLogicalBackup)
 	ctx.Step(`^the ad-hoc backup should complete and upload dumps to RustFS$`, state.theAdHocBackupShouldCompleteAndUploadDumpsToRustFS)
+	ctx.Step(`^I run a logical backup with a custom object key template$`, state.iRunALogicalBackupWithACustomObjectKeyTemplate)
+	ctx.Step(`^the dumps should follow the custom object key template$`, state.theDumpsShouldFollowTheCustomObjectKeyTemplate)
+	ctx.Step(`^a backup with an invalid object key template should fail$`, state.aBackupWithAnInvalidObjectKeyTemplateShouldFail)
 }
 
 func (s *suiteState) aKindClusterForPgdumpE2ETests(ctx context.Context) error {
@@ -1061,44 +1065,7 @@ func scheduledBackupManifest(name, cluster string) string {
 // backupPath. compression sets the compression plugin parameter; empty leaves
 // it unset, so pg_dump keeps its default.
 func scheduledBackupManifestWith(name, cluster, backupPath, compression string) string {
-	// Either a full "compression: ..." parameter line or an empty line, which
-	// YAML ignores.
-	compressionParameter := ""
-	if compression != "" {
-		compressionParameter = fmt.Sprintf("compression: %q", compression)
-	}
-	return fmt.Sprintf(`
-apiVersion: postgresql.cnpg.io/v1
-kind: ScheduledBackup
-metadata:
-  name: %[1]s
-  namespace: %[2]s
-spec:
-  schedule: "0 0 23 31 12 *"
-  immediate: true
-  method: plugin
-  pluginConfiguration:
-    name: pgdump-backup.cloudnative-pg.io
-    parameters:
-      target_type: s3
-      backup_user: postgres
-      bucket_secret_name: backup-s3-credentials
-      bucket_secret_key: bucket
-      path: %[4]s
-      %[5]s
-      object_key_template: "{namespace}/{cluster}/{database}/{backup_id}.dump"
-      retention_days: "30"
-      endpoint_url_secret_name: backup-s3-credentials
-      endpoint_url_secret_key: endpoint
-      region_secret_name: backup-s3-credentials
-      region_secret_key: region
-      access_key_id_secret_name: backup-s3-credentials
-      access_key_id_secret_key: access-key-id
-      secret_access_key_secret_name: backup-s3-credentials
-      secret_access_key_secret_key: secret-access-key
-  cluster:
-    name: %[3]s
-`, name, e2eNamespace, cluster, backupPath, compressionParameter)
+	return scheduledBackupManifestFull(name, cluster, "postgres", backupPath, "", "30", compression)
 }
 
 func parseVersions(value string) []string {

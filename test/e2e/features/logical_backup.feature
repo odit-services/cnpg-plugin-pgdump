@@ -32,6 +32,16 @@ Feature: Logical pg_dump backups to RustFS
     When I run an ad-hoc logical backup
     Then the ad-hoc backup should complete and upload dumps to RustFS
 
+  @small
+  Scenario: ScheduledBackup honours a custom object key template
+    Given a kind cluster for pgdump e2e tests
+    And CloudNativePG is installed
+    And RustFS is running as the S3 target
+    And the pgdump plugin is deployed
+    When I run a logical backup with a custom object key template
+    Then the dumps should follow the custom object key template
+    And a backup with an invalid object key template should fail
+
   @large
   Scenario: Large backup exceeding the old 30s plugin timeout completes
     Given a kind cluster for pgdump e2e tests
