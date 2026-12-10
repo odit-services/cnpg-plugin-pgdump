@@ -1,0 +1,84 @@
+name: Go mod tidy fixup
+
+# Final fix for the recurring "Renovate bumps go.mod without go.sum" category
+# (PRs #42, #43, #44): Renovate's container-side `go mod tidy` fails with
+# `cannot find module providing package ...` for every dependency, so the
+# `renovate/artifacts` check fails and build/lint/test break with
+# `missing go.sum entry ...`. Neither the full image, the pinned Go
+# constraint, nor `gomodTidyE` made artifact updates reliable.
+#
+# Instead of relying on Renovate's container, this workflow runs
+# `go mod tidy` where it is guaranteed to work: on the self-hosted runner
+# with the exact Go toolchain from go.mod (same setup as test/lint), and
+# pushes the fixed go.mod/go.sum back to the Renovate branch. The push uses
+# the GitHub App token (not GITHUB_TOKEN) so checks re-run on the fix.
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Renovate branch to tidy (e.g. renovate/aws-sdk-go-v2-monorepo)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: go-mod-tidy-${{ github.event.pull_request.number || inputs.branch }}
+  cancel-in-progress: false
+
+jobs:
+  tidy:
+    # Auto-push fixes only on Renovate branches. Human PRs keep failing
+    # checks instead of receiving surprise pushes.
+    if: startsWith(github.head_ref, 'renovate/') || github.event_name == 'workflow_dispatch'
+    runs-on: self-hosted
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          client-id: ${{ secrets.RENOVATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+
+      - name: Checkout PR branch
+        uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          ref: ${{ github.head_ref || inputs.branch }}
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Run go mod tidy and push fix
+        env:
+          GOTOOLCHAIN: local
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          HEAD_REF: ${{ github.head_ref || inputs.branch }}
+        run: |
+          set -euo pipefail
+          go mod tidy
+          if git diff --quiet -- go.mod go.sum; then
+            echo "go.mod/go.sum already tidy, nothing to do."
+            exit 0
+          fi
+          echo "Pushing go mod tidy fix to ${HEAD_REF}:"
+          git diff --stat -- go.mod go.sum
+          USER_ID=$(gh api "/users/${APP_SLUG}[bot]" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${USER_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git add go.mod go.sum
+          git commit -s -m "fix(deps): run go mod tidy"
+          git push origin "HEAD:${HEAD_REF}"
