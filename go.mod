@@ -8,7 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.10
 	github.com/aws/aws-sdk-go-v2/feature/s3/manager v1.23.37
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.0
-	github.com/cloudnative-pg/api v1.30.0
+	github.com/cloudnative-pg/api v1.31.0
 	github.com/cloudnative-pg/cnpg-i v0.6.0
 	github.com/cloudnative-pg/cnpg-i-machinery v0.4.2
 	github.com/cloudnative-pg/machinery v0.7.1
