@@ -1,6 +1,6 @@
 # CNPG pg_dump Backup Plugin
 
-CNPG-I plugin for CloudNativePG v1.26+ (tested with v1.30.x) that performs logical PostgreSQL backups with `pg_dump -Fc` and uploads one dump per database to S3.
+CNPG-I plugin for CloudNativePG v1.26+ (tested with v1.31.x) that performs logical PostgreSQL backups with `pg_dump -Fc` and uploads one dump per database to S3.
 
 The backups run in a sidecar (`plugin-pgdump`) that the plugin injects in the PostgreSQL pods of the Clusters using it. CNPG asks the instance manager of the instance chosen for the backup (`spec.backup.target`) to run it, and the instance manager calls the sidecar backup service in the background over a unix socket, so a backup can take as long as needed (`PGDUMP_TIMEOUT`). Enabling the plugin on a Cluster restarts its pods to add the sidecar.
 
@@ -24,7 +24,7 @@ At backup time the plugin reads `SHOW server_version_num` and selects the matchi
 
 Prerequisites:
 
-- CloudNativePG v1.26+ is installed (E2E tested with v1.30.2).
+- CloudNativePG v1.26+ is installed (E2E tested with v1.31.0).
 - Kubernetes v1.29+ (the backup sidecar is a native sidecar init container).
 - `kubectl` is available locally.
 - cert-manager is installed, or `openssl` is available for the manual fallback below.
@@ -294,7 +294,7 @@ task e2e POSTGRES_VERSIONS=16
 Run for multiple versions:
 
 ```sh
-make e2e POSTGRES_VERSIONS=15,16,17,18
+make e2e POSTGRES_VERSIONS=15,16,17,18,19
 ```
 
 Run tests concurrently (default `2`, `1` runs serially):
@@ -306,7 +306,7 @@ make e2e POSTGRES_VERSIONS=15,16,17 E2E_PARALLELISM=3
 Equivalent direct command:
 
 ```sh
-go test -tags=e2e ./test/e2e -count=1 -timeout=45m -postgres-versions="15,16,17,18" -parallelism=2
+go test -tags=e2e ./test/e2e -count=1 -timeout=45m -postgres-versions="15,16,17,18,19" -parallelism=2
 ```
 
 ## Runtime

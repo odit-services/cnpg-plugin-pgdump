@@ -34,7 +34,7 @@ const (
 	registryPort     = "5001"
 	kindNodeImage    = "docker.io/kindest/node:v1.32.5"
 	pluginImageBase  = "localhost:5001/cnpg-plugin-pgdump"
-	cnpgVersion      = "1.30.2"
+	cnpgVersion      = "1.31.0"
 	e2eNamespace     = "pgdump-e2e"
 	rustFSAccessKey  = "rustfsadmin"
 	rustFSSecretKey  = "rustfsadmin"
@@ -1051,7 +1051,7 @@ spec:
       owner: app
   storage:
     size: 1Gi
-`, cluster, e2eNamespace, version)
+`, cluster, e2eNamespace, postgresImageTag(version))
 }
 
 func cnpgLargeClusterManifest(cluster, version string) string {
@@ -1074,7 +1074,7 @@ spec:
       owner: app
   storage:
     size: 10Gi
-`, cluster, e2eNamespace, version)
+`, cluster, e2eNamespace, postgresImageTag(version))
 }
 
 func scheduledBackupManifest(name, cluster string) string {
@@ -1086,6 +1086,16 @@ func scheduledBackupManifest(name, cluster string) string {
 // it unset, so pg_dump keeps its default.
 func scheduledBackupManifestWith(name, cluster, backupPath, compression string) string {
 	return scheduledBackupManifestFull(name, cluster, "postgres", backupPath, "", "30", compression)
+}
+
+// postgresImageTag maps a PostgreSQL major version to a CNPG operand image
+// tag. Majors 15-18 still resolve via the legacy bare tags, but no bare :19
+// tag is published, so 19 uses the new-scheme standard image.
+func postgresImageTag(version string) string {
+	if version == "19" {
+		return "19-standard-trixie"
+	}
+	return version
 }
 
 func parseVersions(value string) []string {
