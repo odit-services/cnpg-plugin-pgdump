@@ -33,8 +33,18 @@ func TestInjectSidecar(t *testing.T) {
 	if sidecar.RestartPolicy == nil || *sidecar.RestartPolicy != corev1.ContainerRestartPolicyAlways {
 		t.Fatal("sidecar is not a native sidecar")
 	}
-	if len(spec.Volumes) != 2 || spec.Volumes[0].Name != pluginsVolumeName || spec.Volumes[1].Name != workVolumeName {
+	if len(spec.Volumes) != 3 || spec.Volumes[0].Name != pluginsVolumeName ||
+		spec.Volumes[1].Name != workVolumeName || spec.Volumes[2].Name != kubeAPIVolumeName {
 		t.Fatalf("volumes %v", spec.Volumes)
+	}
+	var tokenMount *corev1.VolumeMount
+	for i := range sidecar.VolumeMounts {
+		if sidecar.VolumeMounts[i].Name == kubeAPIVolumeName {
+			tokenMount = &sidecar.VolumeMounts[i]
+		}
+	}
+	if tokenMount == nil || tokenMount.MountPath != kubeAPIMountPath || !tokenMount.ReadOnly {
+		t.Fatalf("sidecar mounts %v, want read-only %s at %s", sidecar.VolumeMounts, kubeAPIVolumeName, kubeAPIMountPath)
 	}
 	if mounts := spec.Containers[0].VolumeMounts; len(mounts) != 1 || mounts[0].MountPath != pluginsMountPath {
 		t.Fatalf("postgres mounts %v", mounts)
@@ -152,6 +162,93 @@ func TestInjectSidecarRequiresImage(t *testing.T) {
 	}
 }
 
+func lifecycleRequestForPod(t *testing.T, cluster cnpgv1.Cluster, pod corev1.Pod) *cnpglifecycle.OperatorLifecycleRequest {
+	t.Helper()
+	clusterJSON, err := json.Marshal(cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	podJSON, err := json.Marshal(pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &cnpglifecycle.OperatorLifecycleRequest{
+		ClusterDefinition: clusterJSON,
+		ObjectDefinition:  podJSON,
+	}
+}
+
+func pluginCluster() cnpgv1.Cluster {
+	return cnpgv1.Cluster{Spec: cnpgv1.ClusterSpec{Plugins: []cnpgv1.PluginConfiguration{{
+		Name: config.PluginName,
+	}}}}
+}
+
+// TestLifecycleHookSkipsCompleteSidecar covers the reordered feedback case:
+// the operator may feed back an already patched pod with our sidecar at any
+// index, and the hook must answer with an empty patch instead of an
+// index-fragile rewrite that fails to apply.
+func TestLifecycleHookSkipsCompleteSidecar(t *testing.T) {
+	server := New(config.Config{SidecarImage: "plugin:test"})
+	pod := corev1.Pod{
+		TypeMeta:   metav1.TypeMeta{Kind: "Pod", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "db-1", Namespace: "app"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "postgres"}},
+			InitContainers: []corev1.Container{
+				{Name: "bootstrap-controller"},
+				{Name: SidecarName, Image: "plugin:test", VolumeMounts: []corev1.VolumeMount{
+					{Name: pluginsVolumeName, MountPath: pluginsMountPath},
+					{Name: workVolumeName, MountPath: workMountPath},
+					{Name: kubeAPIVolumeName, MountPath: kubeAPIMountPath, ReadOnly: true},
+				}},
+				{Name: "bootstrap-instance"},
+			},
+			Volumes: []corev1.Volume{
+				{Name: pluginsVolumeName},
+				{Name: workVolumeName},
+				{Name: kubeAPIVolumeName},
+			},
+		},
+	}
+	response, err := server.LifecycleHook(context.Background(), lifecycleRequestForPod(t, pluginCluster(), pod))
+	if err != nil {
+		t.Fatalf("expected no error for a complete sidecar, got %v", err)
+	}
+	if len(response.GetJsonPatch()) != 0 {
+		t.Fatalf("expected empty patch for a complete sidecar, got %s", response.GetJsonPatch())
+	}
+}
+
+func TestLifecycleHookReinjectsStaleSidecar(t *testing.T) {
+	server := New(config.Config{SidecarImage: "plugin:new"})
+	pod := corev1.Pod{
+		TypeMeta:   metav1.TypeMeta{Kind: "Pod", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "db-1", Namespace: "app"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "postgres"}},
+			InitContainers: []corev1.Container{
+				{Name: "bootstrap-controller"},
+				{Name: SidecarName, Image: "plugin:old", VolumeMounts: []corev1.VolumeMount{
+					{Name: pluginsVolumeName, MountPath: pluginsMountPath},
+					{Name: workVolumeName, MountPath: workMountPath},
+				}},
+				{Name: "bootstrap-instance"},
+			},
+			Volumes: []corev1.Volume{
+				{Name: pluginsVolumeName},
+				{Name: workVolumeName},
+			},
+		},
+	}
+	response, err := server.LifecycleHook(context.Background(), lifecycleRequestForPod(t, pluginCluster(), pod))
+	if err != nil {
+		t.Fatalf("expected no error for a stale sidecar, got %v", err)
+	}
+	if len(response.GetJsonPatch()) == 0 {
+		t.Fatal("expected a patch replacing the stale sidecar image")
+	}
+}
 func lifecycleRequest(t *testing.T, cluster cnpgv1.Cluster) *cnpglifecycle.OperatorLifecycleRequest {
 	t.Helper()
 	clusterJSON, err := json.Marshal(cluster)

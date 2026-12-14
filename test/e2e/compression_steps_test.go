@@ -58,6 +58,13 @@ func ensureSampleCluster(ctx context.Context, cluster, version string) error {
 	if err := seedSampleData(ctx, cluster); err != nil {
 		return fmt.Errorf("PostgreSQL %s seed data: %w", version, err)
 	}
+	// CNPG 1.31+ revokes PUBLIC CONNECT on bootstrapped databases: backups
+	// running as the app role need an explicit grant for discovery, which
+	// connects to the postgres maintenance database. Harmless elsewhere.
+	if err := execInPod(ctx, cluster+"-1", "postgres",
+		`GRANT CONNECT ON DATABASE postgres TO app`); err != nil {
+		return fmt.Errorf("PostgreSQL %s grant connect: %w", version, err)
+	}
 	return nil
 }
 

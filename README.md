@@ -426,6 +426,7 @@ Secret ref parameter defaults:
 The bucket can be set directly via `bucket` or read from a Kubernetes Secret via `bucket_secret_name` / `bucket_secret_key` (default key: `bucket`). This is useful for tools like [s3ops](https://github.com/odit-services/s3ops) that manage per-service S3 configuration. When both are specified, the secret value takes precedence.
 
 `backup_user` controls which PostgreSQL role runs database discovery and `pg_dump`. It defaults to `app`. The plugin reads credentials from CNPG-style Kubernetes Secrets: `app` uses `<cluster>-app`, `postgres` uses `<cluster>-superuser` and requires `spec.enableSuperuserAccess: true`, and any other value uses `<cluster>-<backup_user>`.
+Discovery connects to the `postgres` maintenance database, so a non-superuser backup role needs `CONNECT` on it (plus `SELECT` on the dumped tables): CNPG 1.31+ revokes `PUBLIC` access on bootstrapped databases, so grant it explicitly, e.g. `GRANT CONNECT ON DATABASE postgres TO app`.
 
 `skip_inaccessible_databases` controls database discovery when the backup user cannot connect to every database. It defaults to `false`, so the plugin attempts every non-template database that allows connections and fails clearly if `pg_dump` lacks permission. Set it to `"true"` to skip databases where the backup user lacks `CONNECT` privilege.
 

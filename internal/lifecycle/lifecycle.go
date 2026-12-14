@@ -27,6 +27,14 @@ const (
 	pluginsMountPath  = "/plugins"
 	workVolumeName    = "pgdump-work"
 	workMountPath     = "/work"
+
+	// kubeAPIVolumeName carries a projected service account token for the
+	// sidecar. The backup runner reads Secrets through the Kubernetes API,
+	// so the sidecar needs the token even when the pod disables automatic
+	// token mounting (CNPG 1.31+ secure defaults only mount it into the
+	// instance manager and postgres containers).
+	kubeAPIVolumeName = "pgdump-kube-api-access"
+	kubeAPIMountPath  = "/var/run/secrets/kubernetes.io/serviceaccount"
 )
 
 type Server struct {
@@ -88,6 +96,14 @@ func (s *Server) LifecycleHook(
 		return nil, fmt.Errorf("cannot inject backup sidecar for pod %s: %w", pod.Name, err)
 	}
 
+	// The operator may feed back an already patched pod (reordered init
+	// containers) between hook calls: if the desired sidecar is present,
+	// there is nothing to do. An index-based patch computed against the
+	// stale order would fail to apply, so it must not be generated.
+	if desiredSidecarPresent(&pod.Spec, s.appConfig) {
+		return &cnpglifecycle.OperatorLifecycleResponse{}, nil
+	}
+
 	mutated := pod.DeepCopy()
 	if err := InjectSidecar(ctx, &mutated.Spec, cluster, s.appConfig); err != nil {
 		if errors.Is(err, object.ErrNoPostgresContainerFound) {
@@ -127,6 +143,7 @@ func InjectSidecar(ctx context.Context, spec *corev1.PodSpec, cluster cnpgv1.Clu
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: pluginsVolumeName, MountPath: pluginsMountPath},
 			{Name: workVolumeName, MountPath: workMountPath},
+			{Name: kubeAPIVolumeName, MountPath: kubeAPIMountPath, ReadOnly: true},
 		},
 		Resources: resources,
 		SecurityContext: &corev1.SecurityContext{
@@ -146,17 +163,76 @@ func InjectSidecar(ctx context.Context, spec *corev1.PodSpec, cluster cnpgv1.Clu
 		return err
 	}
 
-	for _, volume := range spec.Volumes {
-		if volume.Name == workVolumeName {
-			return nil
+	for _, volume := range []corev1.Volume{
+		{
+			// dumps are written to the node local disk, then uploaded and deleted
+			Name:         workVolumeName,
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		},
+		{
+			Name: kubeAPIVolumeName,
+			VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
+				{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token"}},
+				{ConfigMap: &corev1.ConfigMapProjection{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "kube-root-ca.crt"},
+					Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+				}},
+				{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{
+					Path:     "namespace",
+					FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.namespace"},
+				}}}},
+			}}},
+		},
+	} {
+		ensureVolume(spec, volume)
+	}
+	return nil
+}
+
+// ensureVolume appends a volume to the pod spec unless one with the same name exists.
+func ensureVolume(spec *corev1.PodSpec, volume corev1.Volume) {
+	for _, existing := range spec.Volumes {
+		if existing.Name == volume.Name {
+			return
 		}
 	}
-	// dumps are written to the node local disk, then uploaded and deleted
-	spec.Volumes = append(spec.Volumes, corev1.Volume{
-		Name:         workVolumeName,
-		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-	})
-	return nil
+	spec.Volumes = append(spec.Volumes, volume)
+}
+
+// desiredSidecarPresent reports whether the pod already carries our sidecar
+// with the configured image and all required mounts, and the pod carries our
+// volumes. Order is irrelevant: only presence matters.
+func desiredSidecarPresent(spec *corev1.PodSpec, appConfig config.Config) bool {
+	if appConfig.SidecarImage == "" {
+		return false
+	}
+	mounted := map[string]bool{}
+	found := false
+	for _, c := range spec.InitContainers {
+		if c.Name != SidecarName {
+			continue
+		}
+		if c.Image != appConfig.SidecarImage {
+			return false
+		}
+		found = true
+		for _, m := range c.VolumeMounts {
+			mounted[m.Name] = true
+		}
+	}
+	if !found {
+		return false
+	}
+	volumes := map[string]bool{}
+	for _, v := range spec.Volumes {
+		volumes[v.Name] = true
+	}
+	for _, name := range []string{pluginsVolumeName, workVolumeName, kubeAPIVolumeName} {
+		if !mounted[name] || !volumes[name] {
+			return false
+		}
+	}
+	return true
 }
 
 // PluginParameters returns the parameters of the plugin in the Cluster spec.
