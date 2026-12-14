@@ -40,7 +40,7 @@ func TestBinaryForConnectionUsesServerMajor(t *testing.T) {
 
 func TestBinaryForConnectionRejectsUnavailableMajor(t *testing.T) {
 	executor := &PGDumpExecutor{BinaryTemplate: filepath.Join(t.TempDir(), "pg_dump-%s"), Timeout: time.Minute}
-	if _, err := executor.binaryForConnection(context.Background(), Connection{Major: "19"}); err == nil {
+	if _, err := executor.binaryForConnection(context.Background(), Connection{Major: "20"}); err == nil {
 		t.Fatal("expected error")
 	}
 }

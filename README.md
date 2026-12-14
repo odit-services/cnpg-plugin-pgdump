@@ -16,6 +16,7 @@ The image bundles `pg_dump` from these PostgreSQL major versions:
 | 16      | `pg_dump-16`   |
 | 17      | `pg_dump-17`   |
 | 18      | `pg_dump-18`   |
+| 19      | `pg_dump-19`   |
 
 At backup time the plugin reads `SHOW server_version_num` and selects the matching `pg_dump` binary — guaranteeing same-major restore compatibility. Unsupported versions fail with a clear error.
 
