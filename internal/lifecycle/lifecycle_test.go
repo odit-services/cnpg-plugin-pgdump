@@ -162,7 +162,9 @@ func TestInjectSidecarRequiresImage(t *testing.T) {
 	}
 }
 
-func lifecycleRequestForPod(t *testing.T, cluster cnpgv1.Cluster, pod corev1.Pod) *cnpglifecycle.OperatorLifecycleRequest {
+func lifecycleRequestForPod(
+	t *testing.T, cluster cnpgv1.Cluster, pod corev1.Pod,
+) *cnpglifecycle.OperatorLifecycleRequest {
 	t.Helper()
 	clusterJSON, err := json.Marshal(cluster)
 	if err != nil {
